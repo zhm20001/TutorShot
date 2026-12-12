@@ -14,6 +14,10 @@ let package = Package(
         .executable(
             name: "TutorShot",
             targets: ["TutorShotApp"]
+        ),
+        .executable(
+            name: "tutorshot-cli",
+            targets: ["TutorShotCLI"]
         )
     ],
     targets: [
@@ -40,6 +44,11 @@ let package = Package(
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("UniformTypeIdentifiers")
             ]
+        ),
+        .executableTarget(
+            name: "TutorShotCLI",
+            dependencies: ["TutorShotCore"],
+            path: "Sources/TutorShotCLI"
         ),
         .executableTarget(
             name: "TutorShotCoreTests",

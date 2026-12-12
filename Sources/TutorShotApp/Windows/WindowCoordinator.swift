@@ -12,6 +12,7 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate, NSMenuDelegate
     private var countdownPanel: NSPanel?
     private var toastPanel: NSPanel?
     private var toastDismissTask: Task<Void, Never>?
+    private var automationServer: LocalAutomationServer?
 
     public init(state: AppState) {
         self.state = state
@@ -50,12 +51,17 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate, NSMenuDelegate
         createMainWindow()
         showAndFocusMainWindow()
         state.startGlobalHotKeys()
+        let ipcServer = LocalAutomationServer(state: state)
+        ipcServer.start()
+        self.automationServer = ipcServer
         Task {
             await state.refreshWindows()
         }
     }
 
     public func cleanupBeforeTerminate() {
+        automationServer?.stop()
+        automationServer = nil
         toastDismissTask?.cancel()
         countdownPanel?.close()
         toastPanel?.close()

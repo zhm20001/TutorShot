@@ -14,9 +14,15 @@ echo "==> Building $APP_NAME (release)..."
 cd "$ROOT_DIR"
 swift build -c release
 
-BIN_PATH="$(swift build -c release --show-bin-path)/$APP_NAME"
+BIN_DIR="$(swift build -c release --show-bin-path)"
+BIN_PATH="$BIN_DIR/$APP_NAME"
+CLI_PATH="$BIN_DIR/tutorshot-cli"
 if [[ ! -x "$BIN_PATH" ]]; then
     echo "ERROR: Built binary not found at $BIN_PATH" >&2
+    exit 1
+fi
+if [[ ! -x "$CLI_PATH" ]]; then
+    echo "ERROR: Built CLI binary not found at $CLI_PATH" >&2
     exit 1
 fi
 
@@ -24,7 +30,8 @@ echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
-chmod +x "$MACOS_DIR/$APP_NAME"
+cp "$CLI_PATH" "$MACOS_DIR/tutorshot-cli"
+chmod +x "$MACOS_DIR/$APP_NAME" "$MACOS_DIR/tutorshot-cli"
 
 # Generate crisp app icon (.icns) programmatically via Swift + iconutil
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"

@@ -45,5 +45,31 @@ open dist/TutorShot.app
 ```
 
 首次启动时，请按软件顶部提示在「系统设置 -> 隐私与安全性」中为 **TutorShot** 开启：
-1. **辅助功能**（用于自动调整目标应用窗口比例与还原尺寸）
+1. **辅助功能**（用于自动调整目标应用窗口比例、还原尺寸及 AI 控件坐标探测）
 2. **录屏与系统录音**（用于无阴影抓取单应用窗口）
+
+## AI 自动化操作（CLI + Skill）
+
+`TutorShot.app` 运行时会自动监听本机用户私有 Unix Socket（`/tmp/tutorshot-<uid>.sock`），随软件退出自动清理，零后台常驻。
+
+内置命令行位于打包后的 `.app` 内：
+```bash
+CLI="dist/TutorShot.app/Contents/MacOS/tutorshot-cli"
+
+# 检查状态与权限（未启动时自动后台拉起 TutorShot.app）
+$CLI ping
+
+# 列出窗口、调整比例、探测窗口内控件精准归一化坐标
+$CLI windows
+$CLI resize --app Orca --ratio 4:3
+$CLI inspect-ui --app Orca --query "设置"
+
+# 抓图、精准画红框与带圆心光标、横向三连拼图、导出清单
+$CLI capture --app Orca --title "步骤 1"
+$CLI annotate --rect 0.1,0.2,0.15,0.05 --rect-padding 6 --cursor-pos 0.175,0.225
+$CLI stitch --layout horizontal3 --captions "打开菜单|开启开关|保存"
+$CLI export --out ./tutorial-images
+```
+
+配套 Agent Skill 位于 `skills/tutorshot/SKILL.md`（并已同步安装到 `~/.agents/skills/tutorshot/SKILL.md`），在单次对话中直接让 AI「用 TutorShot 帮我写一篇 XX 教程」即可自动完成全流程。
+

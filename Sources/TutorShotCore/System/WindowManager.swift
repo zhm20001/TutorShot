@@ -4,7 +4,7 @@ import CoreGraphics
 import Foundation
 @preconcurrency import ScreenCaptureKit
 
-public struct CapturableWindowInfo: Identifiable, Equatable, Hashable, Sendable {
+public struct CapturableWindowInfo: Identifiable, Codable, Equatable, Hashable, Sendable {
     public let id: CGWindowID
     public let pid: pid_t
     public let appName: String

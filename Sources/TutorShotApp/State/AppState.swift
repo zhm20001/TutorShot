@@ -487,11 +487,24 @@ public final class AppState {
     }
 
     private func addCapturedOutput(_ output: CaptureOutput) throws {
-        guard let projIdx = activeProjectIndex else { return }
+        _ = try ingestCapturedOutput(output, customTitle: nil, overrideCrop: nil)
+    }
+
+    @discardableResult
+    public func ingestCapturedOutput(
+        _ output: CaptureOutput,
+        customTitle: String? = nil,
+        overrideCrop: NormalizedRect? = nil
+    ) throws -> Shot {
+        guard let projIdx = activeProjectIndex else {
+            throw WorkspaceStoreError.projectNotFound(activeProjectID)
+        }
         let shotNumber = projects[projIdx].shots.count + 1
-        let inheritedCrop = projects[projIdx].lockedCropRect
+        let inheritedCrop = overrideCrop ?? projects[projIdx].lockedCropRect
+        let trimmedTitle = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (trimmedTitle?.isEmpty == false) ? trimmedTitle! : String(format: "步骤 %02d", shotNumber)
         let shot = Shot(
-            title: String(format: "步骤 %02d", shotNumber),
+            title: title,
             sourceAppName: output.appName,
             sourceWindowTitle: output.windowTitle,
             rawPixelWidth: output.image.width,
@@ -514,11 +527,12 @@ public final class AppState {
 
         rebuildSelectedPreview()
         let thumb = updateThumbnail(for: shot, rawImage: output.image)
-        let cropTag = inheritedCrop != nil ? " · 已套用锁定裁切区" : ""
+        let cropTag = inheritedCrop != nil ? " · 已套用裁切区" : ""
         reportStatus("已截取 \(output.appName)（\(output.image.width)×\(output.image.height) px\(cropTag)）")
         if isHiddenToMenuBar || windowMode == .miniCapture {
             onShotCapturedToast?(shot, thumb)
         }
+        return shot
     }
 
     // MARK: - Non-Destructive Shot Editing & Undo
