@@ -54,8 +54,12 @@ public final class EditorCanvasNSView: NSView {
 
     public func syncFromState() {
         if state.activeTool == .crop {
-            if liveCropDraft == nil {
-                liveCropDraft = state.selectedShot?.cropRect ?? NormalizedRect(x: 0.08, y: 0.08, width: 0.84, height: 0.84)
+            if case .none = dragOp {
+                if let existingCrop = state.selectedShot?.cropRect {
+                    liveCropDraft = existingCrop
+                } else if liveCropDraft == nil {
+                    liveCropDraft = NormalizedRect(x: 0.08, y: 0.08, width: 0.84, height: 0.84)
+                }
             }
         } else {
             liveCropDraft = nil

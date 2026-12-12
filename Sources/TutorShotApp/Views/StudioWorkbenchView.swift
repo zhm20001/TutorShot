@@ -26,13 +26,18 @@ public struct StudioWorkbenchView: View {
 
             HSplitView {
                 ShotGallerySidebar(state: state)
-                    .frame(minWidth: 190, idealWidth: 218, maxWidth: 270)
+                    .frame(minWidth: 196, idealWidth: 226, maxWidth: 280)
 
                 canvasColumn
                     .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
 
-                InspectorPanelView(state: state)
-                    .frame(minWidth: 280, idealWidth: 306, maxWidth: 360)
+                if state.isEditingComposite {
+                    CompositeInspectorView(state: state)
+                        .frame(minWidth: 290, idealWidth: 320, maxWidth: 380)
+                } else {
+                    InspectorPanelView(state: state)
+                        .frame(minWidth: 280, idealWidth: 306, maxWidth: 360)
+                }
             }
         }
         .background(Color(NSColor.windowBackgroundColor))
@@ -152,43 +157,49 @@ public struct StudioWorkbenchView: View {
 
             // Annotation & export secondary bar
             HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    ForEach(EditorTool.allCases) { tool in
-                        let active = state.activeTool == tool
-                        Button {
-                            state.activeTool = tool
-                        } label: {
-                            Label(tool.displayName, systemImage: tool.systemImage)
-                                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                if state.isEditingComposite {
+                    Label("正在编辑步骤拼图 · 左侧点击单张截图可回单图加红框/调光标", systemImage: "rectangle.3.group.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.purple)
+                } else {
+                    HStack(spacing: 4) {
+                        ForEach(EditorTool.allCases) { tool in
+                            let active = state.activeTool == tool
+                            Button {
+                                state.activeTool = tool
+                            } label: {
+                                Label(tool.displayName, systemImage: tool.systemImage)
+                                    .font(.system(size: 11, weight: active ? .semibold : .regular))
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(active ? .accentColor : .secondary)
+                            .controlSize(.small)
+                            .help("\(tool.displayName)（快捷键 \(tool.shortcutHint)）")
                         }
-                        .buttonStyle(.bordered)
-                        .tint(active ? .accentColor : .secondary)
-                        .controlSize(.small)
-                        .help("\(tool.displayName)（快捷键 \(tool.shortcutHint)）")
                     }
-                }
 
-                Divider().frame(height: 18)
+                    Divider().frame(height: 18)
 
-                Button {
-                    state.undo()
-                } label: {
-                    Image(systemName: "arrow.uturn.backward")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(!state.canUndo)
-                .help("撤销 (⌘Z)")
+                    Button {
+                        state.undo()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!state.canUndo)
+                    .help("撤销 (⌘Z)")
 
-                Button {
-                    state.redo()
-                } label: {
-                    Image(systemName: "arrow.uturn.forward")
+                    Button {
+                        state.redo()
+                    } label: {
+                        Image(systemName: "arrow.uturn.forward")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!state.canRedo)
+                    .help("重做 (⇧⌘Z)")
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(!state.canRedo)
-                .help("重做 (⇧⌘Z)")
 
                 Spacer()
 
@@ -199,17 +210,18 @@ public struct StudioWorkbenchView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(state.selectedShot == nil)
+                .disabled(state.selectedShot == nil && state.selectedComposite == nil)
                 .help("复制渲染好的最终图片到剪贴板，可直接粘贴进文章 (⌘C)")
 
                 Button {
                     state.exportSelectedShotWithPanel()
                 } label: {
-                    Label("导出当前图", systemImage: "square.and.arrow.up")
+                    Label(state.isEditingComposite ? "导出拼图" : "导出当前图", systemImage: "square.and.arrow.up")
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(state.isEditingComposite ? .purple : .accentColor)
                 .controlSize(.small)
-                .disabled(state.selectedShot == nil)
+                .disabled(state.selectedShot == nil && state.selectedComposite == nil)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -221,13 +233,15 @@ public struct StudioWorkbenchView: View {
 
     private var canvasColumn: some View {
         VStack(spacing: 0) {
-            if state.activeTool == .crop, state.selectedShot != nil {
+            if !state.isEditingComposite, state.activeTool == .crop, state.selectedShot != nil {
                 cropBar
                 Divider()
             }
 
             ZStack {
-                if state.selectedShot != nil {
+                if state.isEditingComposite {
+                    CompositeCanvasView(state: state)
+                } else if state.selectedShot != nil {
                     EditorCanvasView(
                         state: state,
                         previewVersion: state.previewVersion,
@@ -249,35 +263,69 @@ public struct StudioWorkbenchView: View {
     }
 
     private var cropBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "crop")
-                .foregroundStyle(Color.accentColor)
-            Text("裁切模式：拖拽白框四角或框内调整局部区域")
-                .font(.system(size: 11, weight: .medium))
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "crop")
+                    .foregroundStyle(Color.accentColor)
+                Text("裁切模式")
+                    .font(.system(size: 11, weight: .semibold))
 
-            Picker("比例锁定", selection: $state.cropAspectPreset) {
-                ForEach(CropAspectPreset.allCases) { preset in
-                    Text(preset.displayName).tag(preset)
+                Picker("比例锁定", selection: $state.cropAspectPreset) {
+                    ForEach(CropAspectPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
                 }
-            }
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-            .frame(maxWidth: 320)
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(maxWidth: 280)
 
-            Spacer()
+                Spacer()
 
-            Button("清除裁切") {
-                state.clearCrop()
-                state.activeTool = .select
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+                Button {
+                    state.reusePreviousShotCrop()
+                } label: {
+                    Label("复用上一张裁切", systemImage: "arrow.uturn.left.square")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(state.previousCroppedShot == nil && !state.hasLockedCrop)
+                .help("将上一张已裁切截图的完全相同区域套用到当前截图")
 
-            Button("完成裁切") {
-                state.activeTool = .select
+                if state.hasLockedCrop {
+                    Button {
+                        state.clearLockedCropTemplate()
+                    } label: {
+                        Label("已锁定连拍区", systemImage: "lock.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+                    .controlSize(.small)
+                    .help("点击解除锁定；锁定期间每次新抓拍都会自动套用相同裁切区域")
+                } else {
+                    Button {
+                        state.lockCurrentShotCropAsTemplate()
+                    } label: {
+                        Label("锁定为连拍裁切区", systemImage: "lock.open")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(state.selectedShot?.cropRect == nil)
+                    .help("锁定当前裁切区，后续连拍多步局部图严丝合缝")
+                }
+
+                Button("清除裁切") {
+                    state.clearCrop()
+                    state.activeTool = .select
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("完成裁切") {
+                    state.activeTool = .select
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -323,7 +371,14 @@ public struct StudioWorkbenchView: View {
 
     private var canvasFooterBar: some View {
         HStack(spacing: 12) {
-            if let rendered = state.renderedResult {
+            if let comp = state.selectedComposite, let compImg = state.renderedCompositeImage {
+                Text("拼图输出：\(compImg.width) × \(compImg.height) px")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Text("\(comp.style.layout.displayName) · 外框 \(comp.style.outerBorderWidthPx)px · 子图框 \(comp.style.cellBorderWidthPx)px")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            } else if let rendered = state.renderedResult {
                 Text("输出尺寸：\(rendered.image.width) × \(rendered.image.height) px")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
@@ -333,7 +388,7 @@ public struct StudioWorkbenchView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             } else {
-                Text("提示：Shift 拖动可画正圆 / 正方形 / 45° 水平箭头；Delete 删除选中标注")
+                Text("提示：Shift 拖动可画正圆 / 正方形 / 45° 水平箭头；左侧可多选多张图合并步骤拼图")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }

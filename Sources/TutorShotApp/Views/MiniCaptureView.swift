@@ -231,6 +231,26 @@ public struct MiniCaptureView: View {
                     .font(.system(size: 11))
             }
             .toggleStyle(.checkbox)
+
+            if state.hasLockedCrop {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                    Text("已锁定裁切区：新抓拍自动裁切")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("解除") {
+                        state.clearLockedCropTemplate()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.14)))
+            }
         }
     }
 
@@ -320,6 +340,20 @@ public struct MiniCaptureView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
+                if (state.activeProject?.shots.count ?? 0) >= 2 {
+                    Button {
+                        let count = min(3, state.activeProject?.shots.count ?? 2)
+                        state.createQuickCompositeFromRecent(count: count)
+                        state.switchWindowMode(to: .studio)
+                    } label: {
+                        Label("将最近 \(min(3, state.activeProject?.shots.count ?? 2)) 张拼成步骤图", systemImage: "rectangle.3.group.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.purple)
                     .controlSize(.small)
                 }
             } else {

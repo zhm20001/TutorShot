@@ -49,10 +49,11 @@ public final class RenderEngine: @unchecked Sendable {
         shot: Shot,
         preset: StylePreset,
         overrideScaleMode: ExportScaleMode? = nil,
+        overrideFrameStyle: FrameStyle? = nil,
         includeAnnotations: Bool = true,
         includeCursor: Bool = true
     ) throws -> RenderedResult {
-        let frameStyle = shot.effectiveFrameStyle(using: preset)
+        let frameStyle = overrideFrameStyle ?? shot.effectiveFrameStyle(using: preset)
         let cursorStyle = shot.effectiveCursorStyle(using: preset)
         let exportSpec = shot.effectiveExportSpec(using: preset)
         let scaleMode = overrideScaleMode ?? exportSpec.scaleMode

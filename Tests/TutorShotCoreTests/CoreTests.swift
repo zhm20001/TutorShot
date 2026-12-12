@@ -233,6 +233,7 @@ struct CoreTestMain {
         }
 
         RenderEngineTests.register(into: &runner)
+        CompositeTests.register(into: &runner)
 
         exit(runner.finish())
     }

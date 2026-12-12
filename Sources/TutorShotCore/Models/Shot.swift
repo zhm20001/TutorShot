@@ -109,6 +109,8 @@ public struct TutorialProject: Identifiable, Codable, Equatable, Sendable {
     public var updatedAt: Date
     public var defaultPresetID: UUID
     public var shots: [Shot]
+    public var composites: [CompositeShot]
+    public var lockedCropRect: NormalizedRect?
 
     public init(
         id: UUID = UUID(),
@@ -116,7 +118,9 @@ public struct TutorialProject: Identifiable, Codable, Equatable, Sendable {
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
         defaultPresetID: UUID,
-        shots: [Shot] = []
+        shots: [Shot] = [],
+        composites: [CompositeShot] = [],
+        lockedCropRect: NormalizedRect? = nil
     ) {
         self.id = id
         self.name = name
@@ -124,5 +128,23 @@ public struct TutorialProject: Identifiable, Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.defaultPresetID = defaultPresetID
         self.shots = shots
+        self.composites = composites
+        self.lockedCropRect = lockedCropRect
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, createdAt, updatedAt, defaultPresetID, shots, composites, lockedCropRect
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.createdAt = try container.decode(Date.self, forKey: .createdAt)
+        self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        self.defaultPresetID = try container.decode(UUID.self, forKey: .defaultPresetID)
+        self.shots = try container.decodeIfPresent([Shot].self, forKey: .shots) ?? []
+        self.composites = try container.decodeIfPresent([CompositeShot].self, forKey: .composites) ?? []
+        self.lockedCropRect = try container.decodeIfPresent(NormalizedRect.self, forKey: .lockedCropRect)
     }
 }

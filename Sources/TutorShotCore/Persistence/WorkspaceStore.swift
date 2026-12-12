@@ -206,6 +206,32 @@ public final class WorkspaceStore: Sendable {
         return "\(stem).\(format.fileExtension)"
     }
 
+    public static func formattedCompositeExportFilename(
+        template: String,
+        index: Int,
+        composite: CompositeShot,
+        format: ExportFormat
+    ) -> String {
+        let oneBased = max(1, index + 1)
+        let padded2 = String(format: "%02d", oneBased)
+        let padded3 = String(format: "%03d", oneBased)
+        let sanitizedTitle = sanitizeFilenameComponent(composite.title)
+
+        var stem = template.trimmingCharacters(in: .whitespacesAndNewlines)
+        if stem.isEmpty { stem = "combo-{nn}" }
+
+        stem = stem
+            .replacingOccurrences(of: "{nnn}", with: padded3)
+            .replacingOccurrences(of: "{nn}", with: padded2)
+            .replacingOccurrences(of: "{n}", with: String(oneBased))
+            .replacingOccurrences(of: "{title}", with: sanitizedTitle)
+            .replacingOccurrences(of: "{app}", with: "combo")
+
+        stem = sanitizeFilenameComponent(stem)
+        if stem.isEmpty { stem = "combo-\(padded2)" }
+        return "\(stem).\(format.fileExtension)"
+    }
+
     private static func sanitizeFilenameComponent(_ raw: String) -> String {
         let forbidden = CharacterSet(charactersIn: "/:\\?%*|\"<>")
         let parts = raw.components(separatedBy: forbidden)

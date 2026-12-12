@@ -97,6 +97,7 @@ public enum CropAspectPreset: String, CaseIterable, Identifiable, Sendable {
 public final class AppState {
     public let store: WorkspaceStore
     public let renderEngine: RenderEngine
+    public let compositeRenderEngine: CompositeRenderEngine
     public let windowManager: WindowManager
     public let captureService: CaptureService
     public let hotKeyManager: GlobalHotKeyManager
@@ -112,7 +113,13 @@ public final class AppState {
     public var projects: [TutorialProject] = []
     public var activeProjectID: UUID = UUID()
     public var selectedShotID: UUID?
+    public var selectedCompositeID: UUID?
     public var selectedAnnotationID: UUID?
+
+    // Multi-select for stitching & batch crop alignment
+    public var isMultiSelectMode: Bool = false
+    public var multiSelectedShotIDs: [UUID] = []
+    public var includeCompositesInBatchExport: Bool = true
 
     // Editor controls
     public var activeTool: EditorTool = .select
@@ -144,12 +151,17 @@ public final class AppState {
     public var fixedSizeWidthDraft: Double = 1200
     public var fixedSizeHeightDraft: Double = 900
     public var customExportWidthDraft: Int = 1600
+    public var compositeExportWidthDraft: Int = 1600
+    public var renamingCompositeID: UUID?
+    public var renameCompositeDraft: String = ""
 
     // Cached rendered images (invalidated cleanly via version bump)
     public var renderedResult: RenderedResult?
+    public var renderedCompositeImage: CGImage?
     public var uncroppedRawPreview: CGImage?
     public var previewVersion: Int = 0
     public var thumbnailCache: [UUID: NSImage] = [:]
+    public var compositeThumbnailCache: [UUID: NSImage] = [:]
 
     // Private caches & tasks
     @ObservationIgnored private var rawImageCache: [UUID: CGImage] = [:]
@@ -167,7 +179,9 @@ public final class AppState {
 
     public init(store: WorkspaceStore = WorkspaceStore()) {
         self.store = store
-        self.renderEngine = RenderEngine()
+        let engine = RenderEngine()
+        self.renderEngine = engine
+        self.compositeRenderEngine = CompositeRenderEngine(singleRenderEngine: engine)
         self.windowManager = WindowManager()
         self.captureService = CaptureService()
         self.hotKeyManager = GlobalHotKeyManager()
@@ -199,6 +213,40 @@ public final class AppState {
     public var selectedShot: Shot? {
         guard let proj = activeProject, let idx = selectedShotIndex else { return nil }
         return proj.shots[idx]
+    }
+
+    public var selectedCompositeIndex: Int? {
+        guard let proj = activeProject, let cid = selectedCompositeID else { return nil }
+        return proj.composites.firstIndex(where: { $0.id == cid })
+    }
+
+    public var selectedComposite: CompositeShot? {
+        guard let proj = activeProject, let idx = selectedCompositeIndex else { return nil }
+        return proj.composites[idx]
+    }
+
+    public var isEditingComposite: Bool {
+        selectedComposite != nil
+    }
+
+    public var lockedCropRect: NormalizedRect? {
+        activeProject?.lockedCropRect
+    }
+
+    public var hasLockedCrop: Bool {
+        lockedCropRect != nil
+    }
+
+    public var previousCroppedShot: Shot? {
+        guard let proj = activeProject else { return nil }
+        if let idx = selectedShotIndex {
+            for i in stride(from: idx - 1, through: 0, by: -1) {
+                if proj.shots[i].cropRect != nil {
+                    return proj.shots[i]
+                }
+            }
+        }
+        return proj.shots.reversed().first(where: { $0.id != selectedShotID && $0.cropRect != nil })
     }
 
     public var selectedShotPreset: StylePreset {
@@ -441,6 +489,7 @@ public final class AppState {
     private func addCapturedOutput(_ output: CaptureOutput) throws {
         guard let projIdx = activeProjectIndex else { return }
         let shotNumber = projects[projIdx].shots.count + 1
+        let inheritedCrop = projects[projIdx].lockedCropRect
         let shot = Shot(
             title: String(format: "步骤 %02d", shotNumber),
             sourceAppName: output.appName,
@@ -449,6 +498,7 @@ public final class AppState {
             rawPixelHeight: output.image.height,
             backingScale: output.backingScale,
             capturedCursor: output.capturedCursor,
+            cropRect: inheritedCrop,
             presetID: activePreset.id
         )
 
@@ -457,13 +507,15 @@ public final class AppState {
 
         projects[projIdx].shots.append(shot)
         projects[projIdx].updatedAt = Date()
+        selectedCompositeID = nil
         selectedShotID = shot.id
         selectedAnnotationID = nil
         persistActiveProject()
 
         rebuildSelectedPreview()
         let thumb = updateThumbnail(for: shot, rawImage: output.image)
-        reportStatus("已截取 \(output.appName)（\(output.image.width)×\(output.image.height) px）")
+        let cropTag = inheritedCrop != nil ? " · 已套用锁定裁切区" : ""
+        reportStatus("已截取 \(output.appName)（\(output.image.width)×\(output.image.height) px\(cropTag)）")
         if isHiddenToMenuBar || windowMode == .miniCapture {
             onShotCapturedToast?(shot, thumb)
         }
@@ -472,12 +524,27 @@ public final class AppState {
     // MARK: - Non-Destructive Shot Editing & Undo
 
     public func selectShot(_ id: UUID?) {
+        selectedCompositeID = nil
+        renderedCompositeImage = nil
         selectedShotID = id
         selectedAnnotationID = nil
         if activeTool == .crop {
             activeTool = .select
         }
         rebuildSelectedPreview()
+    }
+
+    public func selectComposite(_ id: UUID?) {
+        selectedShotID = nil
+        selectedAnnotationID = nil
+        renderedResult = nil
+        uncroppedRawPreview = nil
+        activeTool = .select
+        selectedCompositeID = id
+        if let comp = selectedComposite, case let .fixedWidth(w) = comp.style.exportSpec.scaleMode {
+            compositeExportWidthDraft = w
+        }
+        rebuildSelectedCompositePreview()
     }
 
     public func recordUndoSnapshot() {
@@ -589,6 +656,213 @@ public final class AppState {
         reportStatus("已清除裁切")
     }
 
+    // MARK: - Crop Template Lock & Reuse
+
+    public func lockCurrentShotCropAsTemplate() {
+        guard let projIdx = activeProjectIndex else { return }
+        guard let crop = selectedShot?.cropRect else {
+            reportError("请先在当前截图上框选一个裁切区域，再锁定为连拍裁切区。")
+            return
+        }
+        projects[projIdx].lockedCropRect = crop
+        projects[projIdx].updatedAt = Date()
+        persistActiveProject()
+        reportStatus("已锁定裁切区：后续连续抓拍的新图将自动套用完全一致的裁切区域")
+    }
+
+    public func clearLockedCropTemplate() {
+        guard let projIdx = activeProjectIndex else { return }
+        projects[projIdx].lockedCropRect = nil
+        projects[projIdx].updatedAt = Date()
+        persistActiveProject()
+        reportStatus("已解除连拍裁切区锁定")
+    }
+
+    public func reusePreviousShotCrop() {
+        guard selectedShot != nil else { return }
+        if let prevCrop = previousCroppedShot?.cropRect ?? lockedCropRect {
+            setCropRect(prevCrop, recordUndo: true)
+            reportStatus("已套用上一张裁切区域")
+        } else {
+            reportError("当前教程中还没有可供复用的裁切区域。")
+        }
+    }
+
+    public func applyCurrentCropToMultiSelectedShots() {
+        guard let projIdx = activeProjectIndex else { return }
+        guard let templateCrop = selectedShot?.cropRect ?? lockedCropRect ?? previousCroppedShot?.cropRect else {
+            reportError("请先对任意一张图设置裁切框，再一键套用到选中的多张图。")
+            return
+        }
+        let targetIDs = Set(multiSelectedShotIDs)
+        guard !targetIDs.isEmpty else {
+            reportError("请先勾选需要统一裁切的截图。")
+            return
+        }
+        var updatedCount = 0
+        for i in projects[projIdx].shots.indices where targetIDs.contains(projects[projIdx].shots[i].id) {
+            projects[projIdx].shots[i].cropRect = templateCrop
+            updatedCount += 1
+        }
+        projects[projIdx].updatedAt = Date()
+        persistActiveProject()
+        rebuildSelectedPreview()
+        preloadThumbnailsForActiveProject()
+        refreshCompositeThumbnails(affectingShotID: nil)
+        reportStatus("已将相同裁切区域统一套用到 \(updatedCount) 张截图")
+    }
+
+    // MARK: - Multi-Select & Step Composite Workflows
+
+    public func toggleMultiSelectMode() {
+        isMultiSelectMode.toggle()
+        if !isMultiSelectMode {
+            multiSelectedShotIDs.removeAll()
+        } else if let sid = selectedShotID, !multiSelectedShotIDs.contains(sid) {
+            multiSelectedShotIDs = [sid]
+        }
+    }
+
+    public func toggleMultiSelectShot(_ id: UUID) {
+        if let idx = multiSelectedShotIDs.firstIndex(of: id) {
+            multiSelectedShotIDs.remove(at: idx)
+        } else {
+            multiSelectedShotIDs.append(id)
+        }
+    }
+
+    public func exitMultiSelectMode() {
+        isMultiSelectMode = false
+        multiSelectedShotIDs.removeAll()
+    }
+
+    public func createCompositeFromMultiSelected() {
+        let ids = multiSelectedShotIDs
+        guard ids.count >= 2 else {
+            reportError("请至少勾选 2 张截图来生成步骤拼图。")
+            return
+        }
+        createComposite(from: ids, layout: nil)
+        exitMultiSelectMode()
+    }
+
+    public func createQuickCompositeFromRecent(count: Int = 3) {
+        guard let proj = activeProject, proj.shots.count >= 2 else {
+            reportError("当前教程至少需要 2 张截图才能创建步骤拼图。")
+            return
+        }
+        let slice = Array(proj.shots.suffix(min(count, proj.shots.count))).map(\.id)
+        createComposite(from: slice, layout: nil)
+    }
+
+    public func createComposite(from shotIDs: [UUID], layout: CompositeLayoutKind?) {
+        guard let projIdx = activeProjectIndex else { return }
+        let shotsByID = Dictionary(uniqueKeysWithValues: projects[projIdx].shots.map { ($0.id, $0) })
+        let validTiles: [CompositeTile] = shotIDs.compactMap { sid in
+            guard let shot = shotsByID[sid] else { return nil }
+            return CompositeTile(shotID: sid, caption: shot.title)
+        }
+        guard validTiles.count >= 2 else {
+            reportError("选中的有效截图不足 2 张。")
+            return
+        }
+
+        let chosenLayout = layout ?? CompositeLayoutKind.recommended(for: validTiles.count)
+        let comboIndex = projects[projIdx].composites.count + 1
+        var style = CompositeStyle(layout: chosenLayout)
+        // Inherit active preset outer border style nicely
+        style.outerBorderWidthPx = activePreset.frameStyle.borderWidthPx
+        style.outerBorderColor = activePreset.frameStyle.borderColor
+
+        let composite = CompositeShot(
+            title: String(format: "步骤拼图 %02d（%d图）", comboIndex, validTiles.count),
+            tiles: validTiles,
+            style: style
+        )
+        projects[projIdx].composites.append(composite)
+        projects[projIdx].updatedAt = Date()
+        persistActiveProject()
+
+        selectComposite(composite.id)
+        refreshCompositeThumbnail(for: composite)
+        reportStatus("已生成「\(composite.title)」· 排版：\(chosenLayout.displayName)")
+    }
+
+    public func mutateSelectedComposite(_ transform: (inout CompositeShot) -> Void) {
+        guard let projIdx = activeProjectIndex,
+              let compIdx = selectedCompositeIndex else { return }
+        transform(&projects[projIdx].composites[compIdx])
+        projects[projIdx].composites[compIdx].updatedAt = Date()
+        projects[projIdx].updatedAt = Date()
+        persistActiveProject()
+        rebuildSelectedCompositePreview()
+        refreshCompositeThumbnail(for: projects[projIdx].composites[compIdx])
+    }
+
+    public func applyCompositeRecipe(_ recipe: CompositeStyleRecipe) {
+        mutateSelectedComposite { comp in
+            let currentExport = comp.style.exportSpec
+            var next = recipe.style
+            next.exportSpec = currentExport
+            comp.style = next
+        }
+        reportStatus("已套用拼图预设「\(recipe.name)」")
+    }
+
+    public func moveCompositeTile(id: UUID, direction: Int) {
+        mutateSelectedComposite { comp in
+            guard let idx = comp.tiles.firstIndex(where: { $0.id == id }) else { return }
+            let target = idx + direction
+            guard target >= 0, target < comp.tiles.count else { return }
+            comp.tiles.swapAt(idx, target)
+        }
+    }
+
+    public func removeCompositeTile(id: UUID) {
+        guard let comp = selectedComposite, comp.tiles.count > 2 else {
+            reportError("步骤拼图至少需要保留 2 张子图。")
+            return
+        }
+        mutateSelectedComposite { c in
+            c.tiles.removeAll(where: { $0.id == id })
+        }
+    }
+
+    public func appendShotToSelectedComposite(shotID: UUID) {
+        guard let shot = activeProject?.shots.first(where: { $0.id == shotID }) else { return }
+        mutateSelectedComposite { comp in
+            comp.tiles.append(CompositeTile(shotID: shotID, caption: shot.title))
+        }
+    }
+
+    public func renameComposite(id: UUID, newTitle: String) {
+        let trimmed = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let projIdx = activeProjectIndex,
+              let idx = projects[projIdx].composites.firstIndex(where: { $0.id == id }) else { return }
+        projects[projIdx].composites[idx].title = trimmed
+        projects[projIdx].composites[idx].updatedAt = Date()
+        projects[projIdx].updatedAt = Date()
+        persistActiveProject()
+    }
+
+    public func deleteComposite(id: UUID) {
+        guard let projIdx = activeProjectIndex,
+              let idx = projects[projIdx].composites.firstIndex(where: { $0.id == id }) else { return }
+        projects[projIdx].composites.remove(at: idx)
+        projects[projIdx].updatedAt = Date()
+        compositeThumbnailCache.removeValue(forKey: id)
+        persistActiveProject()
+
+        if selectedCompositeID == id {
+            if let nextComp = projects[projIdx].composites.last {
+                selectComposite(nextComp.id)
+            } else {
+                selectShot(projects[projIdx].shots.last?.id)
+            }
+        }
+    }
+
     // MARK: - Style Presets & Batch Sync
 
     public func selectPreset(_ id: UUID) {
@@ -671,6 +945,9 @@ public final class AppState {
         if presets.contains(where: { $0.id == proj.defaultPresetID }) {
             activePresetID = proj.defaultPresetID
         }
+        exitMultiSelectMode()
+        selectedCompositeID = nil
+        renderedCompositeImage = nil
         selectedShotID = proj.shots.last?.id
         selectedAnnotationID = nil
         rebuildSelectedPreview()
@@ -716,6 +993,16 @@ public final class AppState {
             selectedAnnotationID = nil
             rebuildSelectedPreview()
         }
+        // Clean references in composites if any shot was deleted
+        for ci in projects[projIdx].composites.indices {
+            projects[projIdx].composites[ci].tiles.removeAll(where: { $0.shotID == id })
+        }
+        projects[projIdx].composites.removeAll(where: { $0.tiles.isEmpty })
+        persistActiveProject()
+        refreshCompositeThumbnails(affectingShotID: nil)
+        if selectedCompositeID != nil {
+            rebuildSelectedCompositePreview()
+        }
     }
 
     public func moveShot(id: UUID, direction: Int) {
@@ -741,6 +1028,10 @@ public final class AppState {
     // MARK: - Clipboard & Export
 
     public func copyShotToClipboard(_ shot: Shot? = nil) {
+        if shot == nil, let composite = selectedComposite {
+            copyCompositeToClipboard(composite)
+            return
+        }
         guard let targetShot = shot ?? selectedShot,
               let project = activeProject,
               let raw = loadRawImageCached(projectID: project.id, shotID: targetShot.id) else {
@@ -750,23 +1041,41 @@ public final class AppState {
         let preset = presets.first(where: { $0.id == targetShot.presetID }) ?? activePreset
         do {
             let rendered = try renderEngine.render(rawImage: raw, shot: targetShot, preset: preset)
-            let pngData = try renderEngine.encode(rendered.image, format: .png)
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setData(pngData, forType: .png)
-            let nsImage = NSImage(cgImage: rendered.image, size: NSSize(width: rendered.image.width, height: rendered.image.height))
-            pb.writeObjects([nsImage])
+            try writeImageToClipboard(rendered.image)
             reportStatus("已复制 PNG 到剪贴板（\(rendered.image.width)×\(rendered.image.height) px）")
         } catch {
             reportError("复制失败：\(error.localizedDescription)")
         }
     }
 
+    public func copyCompositeToClipboard(_ composite: CompositeShot) {
+        do {
+            let rendered = try renderCompositeImage(composite)
+            try writeImageToClipboard(rendered)
+            reportStatus("已复制步骤拼图 PNG 到剪贴板（\(rendered.width)×\(rendered.height) px）")
+        } catch {
+            reportError("复制拼图失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func writeImageToClipboard(_ image: CGImage) throws {
+        let pngData = try renderEngine.encode(image, format: .png)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(pngData, forType: .png)
+        let nsImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        pb.writeObjects([nsImage])
+    }
+
     public func exportSelectedShotWithPanel() {
+        if let composite = selectedComposite {
+            exportCompositeWithPanel(composite)
+            return
+        }
         guard let shot = selectedShot,
               let project = activeProject,
               let raw = loadRawImageCached(projectID: project.id, shotID: shot.id) else {
-            reportError("请先选择一张截图。")
+            reportError("请先选择一张截图或步骤拼图。")
             return
         }
         let preset = presets.first(where: { $0.id == shot.presetID }) ?? activePreset
@@ -795,18 +1104,48 @@ public final class AppState {
         }
     }
 
+    public func exportCompositeWithPanel(_ composite: CompositeShot) {
+        let spec = composite.style.exportSpec
+        let index = selectedCompositeIndex ?? 0
+        let suggested = WorkspaceStore.formattedCompositeExportFilename(
+            template: spec.filenameTemplate,
+            index: index,
+            composite: composite,
+            format: spec.format
+        )
+
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggested
+        panel.allowedContentTypes = [spec.format == .png ? .png : .jpeg]
+        panel.canCreateDirectories = true
+        panel.title = "导出步骤拼图"
+
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let rendered = try renderCompositeImage(composite)
+                let data = try renderEngine.encode(rendered, format: spec.format, jpegQuality: spec.jpegQuality)
+                try data.write(to: url, options: .atomic)
+                reportStatus("已导出步骤拼图：\(url.lastPathComponent)")
+            } catch {
+                reportError("导出拼图失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     public func batchExportProjectWithPanel() {
-        guard let project = activeProject, !project.shots.isEmpty else {
-            reportError("当前教程图集里还没有截图。")
+        guard let project = activeProject,
+              (!project.shots.isEmpty || !project.composites.isEmpty) else {
+            reportError("当前教程图集里还没有可导出的内容。")
             return
         }
 
+        let totalExpected = project.shots.count + (includeCompositesInBatchExport ? project.composites.count : 0)
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.prompt = "导出到此文件夹"
-        panel.title = "批量导出「\(project.name)」全部 \(project.shots.count) 张截图"
+        panel.title = "批量导出「\(project.name)」共 \(totalExpected) 张图片"
 
         if panel.runModal() == .OK, let dirURL = panel.url {
             var exportedCount = 0
@@ -829,6 +1168,29 @@ public final class AppState {
                     return
                 }
             }
+
+            if includeCompositesInBatchExport {
+                for (index, composite) in project.composites.enumerated() {
+                    let spec = composite.style.exportSpec
+                    let filename = WorkspaceStore.formattedCompositeExportFilename(
+                        template: spec.filenameTemplate,
+                        index: index,
+                        composite: composite,
+                        format: spec.format
+                    )
+                    let destURL = dirURL.appendingPathComponent(filename)
+                    do {
+                        let rendered = try renderCompositeImage(composite)
+                        let data = try renderEngine.encode(rendered, format: spec.format, jpegQuality: spec.jpegQuality)
+                        try data.write(to: destURL, options: .atomic)
+                        exportedCount += 1
+                    } catch {
+                        reportError("导出拼图 \(filename) 失败：\(error.localizedDescription)")
+                        return
+                    }
+                }
+            }
+
             reportStatus("批量导出完成：共 \(exportedCount) 张图片 -> \(dirURL.lastPathComponent)")
             NSWorkspace.shared.activateFileViewerSelecting([dirURL])
         }
@@ -874,6 +1236,7 @@ public final class AppState {
                 _ = updateThumbnail(for: shot, rawImage: raw)
             }
         }
+        refreshCompositeThumbnails(affectingShotID: nil)
     }
 
     private func refreshThumbnailForSelectedShot() {
@@ -881,6 +1244,58 @@ public final class AppState {
               let shot = selectedShot,
               let raw = loadRawImageCached(projectID: project.id, shotID: shot.id) else { return }
         _ = updateThumbnail(for: shot, rawImage: raw)
+        refreshCompositeThumbnails(affectingShotID: shot.id)
+    }
+
+    public func renderCompositeImage(_ composite: CompositeShot, overrideScaleMode: ExportScaleMode? = nil) throws -> CGImage {
+        guard let project = activeProject else {
+            throw CompositeRenderError.emptyTiles
+        }
+        let shotsByID = Dictionary(uniqueKeysWithValues: project.shots.map { ($0.id, $0) })
+        let presetsByID = Dictionary(uniqueKeysWithValues: presets.map { ($0.id, $0) })
+        return try compositeRenderEngine.renderComposite(
+            composite,
+            shotsByID: shotsByID,
+            presetsByID: presetsByID,
+            fallbackPreset: activePreset,
+            rawImageProvider: { [weak self] shotID in
+                self?.loadRawImageCached(projectID: project.id, shotID: shotID)
+            },
+            overrideScaleMode: overrideScaleMode
+        )
+    }
+
+    public func rebuildSelectedCompositePreview() {
+        guard let composite = selectedComposite else {
+            renderedCompositeImage = nil
+            previewVersion += 1
+            return
+        }
+        do {
+            renderedCompositeImage = try renderCompositeImage(composite)
+        } catch {
+            renderedCompositeImage = nil
+            reportError(error.localizedDescription)
+        }
+        previewVersion += 1
+    }
+
+    private func refreshCompositeThumbnails(affectingShotID: UUID?) {
+        guard let project = activeProject else { return }
+        for comp in project.composites {
+            if let sid = affectingShotID, !comp.tiles.contains(where: { $0.shotID == sid }) {
+                continue
+            }
+            refreshCompositeThumbnail(for: comp)
+        }
+    }
+
+    private func refreshCompositeThumbnail(for composite: CompositeShot) {
+        guard let cg = try? renderCompositeImage(composite, overrideScaleMode: .fixedWidth(360)) else { return }
+        compositeThumbnailCache[composite.id] = NSImage(
+            cgImage: cg,
+            size: NSSize(width: cg.width, height: cg.height)
+        )
     }
 
     @discardableResult
