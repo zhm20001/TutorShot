@@ -183,7 +183,7 @@ public final class LocalAutomationServer {
     private func handleInspectUI(_ req: AutomationRequest) async throws -> AutomationResponse {
         let target = try await resolveWindow(app: req.app, windowID: req.windowID)
         state.selectedWindowID = target.id
-        let inspected = try UIInspector.inspectWindow(
+        let inspected = try await UIInspector.inspectWindowAsync(
             target,
             query: req.query,
             maxElements: req.maxElements ?? 200

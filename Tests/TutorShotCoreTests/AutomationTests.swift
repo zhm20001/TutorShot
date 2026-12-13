@@ -40,6 +40,51 @@ enum AutomationTests {
             try expect(abs(expanded.height - 0.09) < 0.0001, "expanded h mismatch")
         }
 
+        runner.run("UIInspector prioritizes interactive controls and deduplicates inner static text") {
+            let longChat = InspectedUIElement(
+                role: "AXStaticText",
+                valuePreview: "这里是一段很长的聊天记录，里面顺便提到了端口和工作区管理功能",
+                frame: CGRect(x: 400, y: 200, width: 500, height: 40),
+                normalizedRect: NormalizedRect(x: 0.4, y: 0.2, width: 0.5, height: 0.05)
+            )
+            let innerSpan = InspectedUIElement(
+                role: "AXStaticText",
+                valuePreview: "新建 bot",
+                frame: CGRect(x: 46, y: 204, width: 52, height: 14),
+                normalizedRect: NormalizedRect(x: 0.046, y: 0.204, width: 0.052, height: 0.014)
+            )
+            let button = InspectedUIElement(
+                role: "AXButton",
+                title: "新建 bot",
+                frame: CGRect(x: 36, y: 196, width: 76, height: 28),
+                normalizedRect: NormalizedRect(x: 0.036, y: 0.196, width: 0.076, height: 0.028)
+            )
+            let clickableRow = InspectedUIElement(
+                role: "AXGroup",
+                subrole: "AXClickableGroup",
+                title: "端口，4 个工作区端口",
+                frame: CGRect(x: 900, y: 980, width: 40, height: 20),
+                normalizedRect: NormalizedRect(x: 0.90, y: 0.98, width: 0.04, height: 0.02)
+            )
+
+            // Browse mode: interactive elements surface before long chat text, and innerSpan is deduplicated
+            let browse = UIInspector.selectAndRankElements([longChat, innerSpan, button, clickableRow], query: nil, limit: 10)
+            try expect(browse.elements.count == 3, "innerSpan should be deduplicated into button, got \(browse.elements.count)")
+            try expect(browse.elements[0].role == "AXButton", "button should rank ahead of static text")
+            try expect(browse.elements[1].subrole == "AXClickableGroup", "clickable group should rank ahead of static text")
+            try expect(browse.elements[2].role == "AXStaticText", "static text should appear after interactive controls")
+
+            // Query mode: interactive control matching "端口" ranks ahead of verbose chat text mentioning "端口"
+            let portQuery = UIInspector.selectAndRankElements([longChat, button, clickableRow], query: "端口", limit: 10)
+            try expect(portQuery.elements.count == 2, "expected 2 matches for 端口")
+            try expect(portQuery.elements[0].title == "端口，4 个工作区端口", "interactive match must rank first")
+
+            // Multi-word query matches outer button cleanly
+            let botQuery = UIInspector.selectAndRankElements([longChat, innerSpan, button], query: "新建 bot", limit: 10)
+            try expect(botQuery.elements.count == 1, "inner span should be deduplicated under enclosing button")
+            try expect(botQuery.elements[0].role == "AXButton", "should return outer AXButton")
+        }
+
         runner.run("AutomationConfig parses ratio strings cleanly") {
             try expect(AutomationConfig.parseRatioSpec("4:3") == .aspectRatio(widthRatio: 4, heightRatio: 3), "4:3 failed")
             try expect(AutomationConfig.parseRatioSpec("16/9") == .aspectRatio(widthRatio: 16, heightRatio: 9), "16/9 failed")
