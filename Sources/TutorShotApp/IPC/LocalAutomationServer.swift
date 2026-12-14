@@ -71,16 +71,20 @@ public final class LocalAutomationServer {
 
     private func handlePing() -> AutomationResponse {
         state.refreshPermissions()
+        let perms = state.permissionStatus
+        let hint: String? = perms.allGranted ? nil : "IPC 模式下请在「系统设置 → 隐私与安全性」中为 TutorShot.app 授权，或直接使用默认无头 CLI 模式（去掉 --via-app / --socket，权限将归属当前宿主终端/Orca）。"
         var payload = AutomationPayload()
         payload.ping = PingResultDTO(
-            version: "1.1.0",
+            version: "1.2.0",
+            mode: "ipc",
             socketPath: socketPath,
             activeProjectID: state.activeProjectID,
             activeProjectName: state.activeProject?.name ?? "",
             activePresetID: state.activePresetID,
             activePresetName: state.activePreset.name,
-            accessibilityGranted: state.permissionStatus.accessibilityGranted,
-            screenRecordingGranted: state.permissionStatus.screenRecordingGranted
+            accessibilityGranted: perms.accessibilityGranted,
+            screenRecordingGranted: perms.screenRecordingGranted,
+            permissionHint: hint
         )
         return .success(payload)
     }

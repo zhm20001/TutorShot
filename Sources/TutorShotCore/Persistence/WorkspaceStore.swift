@@ -3,6 +3,54 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+public struct SavedWindowFrame: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var width: Double
+    public var height: Double
+    public var appName: String?
+    public var savedAt: Date
+
+    public init(rect: CGRect, appName: String? = nil, savedAt: Date = Date()) {
+        self.x = Double(rect.origin.x)
+        self.y = Double(rect.origin.y)
+        self.width = Double(rect.size.width)
+        self.height = Double(rect.size.height)
+        self.appName = appName
+        self.savedAt = savedAt
+    }
+
+    public var cgRect: CGRect {
+        CGRect(x: x, y: y, width: width, height: height)
+    }
+}
+
+public struct CLISessionState: Codable, Equatable, Sendable {
+    public var activeProjectID: UUID?
+    public var activePresetID: UUID?
+    public var selectedShotID: UUID?
+    public var selectedWindowID: CGWindowID?
+    /// Maps CGWindowID (decimal string) -> original Quartz CGRect saved prior to resize.
+    public var savedWindowFrames: [String: SavedWindowFrame]
+    public var updatedAt: Date
+
+    public init(
+        activeProjectID: UUID? = nil,
+        activePresetID: UUID? = nil,
+        selectedShotID: UUID? = nil,
+        selectedWindowID: CGWindowID? = nil,
+        savedWindowFrames: [String: SavedWindowFrame] = [:],
+        updatedAt: Date = Date()
+    ) {
+        self.activeProjectID = activeProjectID
+        self.activePresetID = activePresetID
+        self.selectedShotID = selectedShotID
+        self.selectedWindowID = selectedWindowID
+        self.savedWindowFrames = savedWindowFrames
+        self.updatedAt = updatedAt
+    }
+}
+
 public enum WorkspaceStoreError: Error, LocalizedError {
     case failedToEncodeRawPNG
     case rawImageNotFound(URL)
@@ -48,6 +96,10 @@ public final class WorkspaceStore: Sendable {
 
     public var presetsURL: URL {
         baseDirectory.appendingPathComponent("presets.json")
+    }
+
+    public var cliStateURL: URL {
+        baseDirectory.appendingPathComponent("cli-state.json")
     }
 
     public var projectsDirectory: URL {
@@ -106,6 +158,51 @@ public final class WorkspaceStore: Sendable {
         try ensureDirectories()
         let data = try Self.makeEncoder().encode(presets)
         try data.write(to: presetsURL, options: .atomic)
+    }
+
+    // MARK: - CLI Session State
+
+    public func loadCLIState() -> CLISessionState {
+        guard FileManager.default.fileExists(atPath: cliStateURL.path),
+              let data = try? Data(contentsOf: cliStateURL),
+              let decoded = try? Self.makeDecoder().decode(CLISessionState.self, from: data) else {
+            return CLISessionState()
+        }
+        return decoded
+    }
+
+    public func saveCLIState(_ state: CLISessionState) throws {
+        try ensureDirectories()
+        var copy = state
+        copy.updatedAt = Date()
+        let data = try Self.makeEncoder().encode(copy)
+        try data.write(to: cliStateURL, options: .atomic)
+    }
+
+    /// Lightweight filesystem modification token covering presets, cli-state, and all project.json files.
+    public func workspaceModificationToken() -> String {
+        let fm = FileManager.default
+        var parts: [String] = []
+        func stamp(_ url: URL, label: String) {
+            if let attrs = try? fm.attributesOfItem(atPath: url.path) {
+                let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+                parts.append("\(label):\(Int64(mtime * 1000)):\(size)")
+            }
+        }
+        stamp(presetsURL, label: "presets")
+        stamp(cliStateURL, label: "cli")
+        if let dirs = try? fm.contentsOfDirectory(
+            at: projectsDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for dir in dirs.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let meta = dir.appendingPathComponent("project.json")
+                stamp(meta, label: dir.lastPathComponent)
+            }
+        }
+        return parts.joined(separator: "|")
     }
 
     // MARK: - Projects

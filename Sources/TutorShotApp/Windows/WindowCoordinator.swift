@@ -13,6 +13,7 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate, NSMenuDelegate
     private var toastPanel: NSPanel?
     private var toastDismissTask: Task<Void, Never>?
     private var automationServer: LocalAutomationServer?
+    private var appActiveObserver: NSObjectProtocol?
 
     public init(state: AppState) {
         self.state = state
@@ -54,12 +55,25 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate, NSMenuDelegate
         let ipcServer = LocalAutomationServer(state: state)
         ipcServer.start()
         self.automationServer = ipcServer
+        appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.state.reloadWorkspaceFromDiskIfNeeded(force: false)
+            }
+        }
         Task {
             await state.refreshWindows()
         }
     }
 
     public func cleanupBeforeTerminate() {
+        if let observer = appActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            appActiveObserver = nil
+        }
         automationServer?.stop()
         automationServer = nil
         toastDismissTask?.cancel()
@@ -154,6 +168,10 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate, NSMenuDelegate
     }
 
     // MARK: - NSWindowDelegate (Close Window Truly Quits App!)
+
+    public func windowDidBecomeKey(_ notification: Notification) {
+        state.reloadWorkspaceFromDiskIfNeeded(force: false)
+    }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
         // Explicit "缩到菜单栏" hides via orderOut() without closing.

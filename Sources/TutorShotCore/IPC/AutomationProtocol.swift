@@ -247,25 +247,30 @@ public struct ExportedArtifactDTO: Codable, Equatable, Sendable {
 
 public struct PingResultDTO: Codable, Equatable, Sendable {
     public let version: String
-    public let socketPath: String
+    public let mode: String
+    public let socketPath: String?
     public let activeProjectID: UUID
     public let activeProjectName: String
     public let activePresetID: UUID
     public let activePresetName: String
     public let accessibilityGranted: Bool
     public let screenRecordingGranted: Bool
+    public let permissionHint: String?
 
     public init(
         version: String,
-        socketPath: String,
+        mode: String = "standalone",
+        socketPath: String? = nil,
         activeProjectID: UUID,
         activeProjectName: String,
         activePresetID: UUID,
         activePresetName: String,
         accessibilityGranted: Bool,
-        screenRecordingGranted: Bool
+        screenRecordingGranted: Bool,
+        permissionHint: String? = nil
     ) {
         self.version = version
+        self.mode = mode
         self.socketPath = socketPath
         self.activeProjectID = activeProjectID
         self.activeProjectName = activeProjectName
@@ -273,6 +278,7 @@ public struct PingResultDTO: Codable, Equatable, Sendable {
         self.activePresetName = activePresetName
         self.accessibilityGranted = accessibilityGranted
         self.screenRecordingGranted = screenRecordingGranted
+        self.permissionHint = permissionHint
     }
 }
 

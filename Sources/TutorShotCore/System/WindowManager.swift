@@ -44,12 +44,20 @@ public struct CapturableWindowInfo: Identifiable, Codable, Equatable, Hashable, 
 public struct WindowResizeResult: Sendable {
     public let requestedFrame: CGRect
     public let actualFrame: CGRect
+    public let previousFrame: CGRect?
     public let didHitAppConstraint: Bool
     public let message: String
 
-    public init(requestedFrame: CGRect, actualFrame: CGRect, didHitAppConstraint: Bool, message: String) {
+    public init(
+        requestedFrame: CGRect,
+        actualFrame: CGRect,
+        previousFrame: CGRect? = nil,
+        didHitAppConstraint: Bool,
+        message: String
+    ) {
         self.requestedFrame = requestedFrame
         self.actualFrame = actualFrame
+        self.previousFrame = previousFrame
         self.didHitAppConstraint = didHitAppConstraint
         self.message = message
     }
@@ -207,20 +215,39 @@ public final class WindowManager {
             reserveRightWidth: reserveRightWidth
         )
 
-        return try await applyFrame(targetFrame, to: axElement, appName: window.appName, specLabel: spec.displayName)
+        let result = try await applyFrame(targetFrame, to: axElement, appName: window.appName, specLabel: spec.displayName)
+        return WindowResizeResult(
+            requestedFrame: result.requestedFrame,
+            actualFrame: result.actualFrame,
+            previousFrame: currentFrame,
+            didHitAppConstraint: result.didHitAppConstraint,
+            message: result.message
+        )
     }
 
     public func restoreWindow(_ window: CapturableWindowInfo) async throws -> WindowResizeResult {
-        guard AXIsProcessTrusted() else {
-            throw WindowManagerError.accessibilityPermissionDenied
-        }
         guard let original = originalFrames[window.id] else {
             throw WindowManagerError.noSavedOriginalFrame
         }
-        let axElement = try findAXWindow(matching: window)
-        let result = try await applyFrame(original, to: axElement, appName: window.appName, specLabel: "原始尺寸")
+        let result = try await restoreWindow(window, to: original)
         originalFrames.removeValue(forKey: window.id)
         return result
+    }
+
+    public func restoreWindow(_ window: CapturableWindowInfo, to originalFrame: CGRect) async throws -> WindowResizeResult {
+        guard AXIsProcessTrusted() else {
+            throw WindowManagerError.accessibilityPermissionDenied
+        }
+        let axElement = try findAXWindow(matching: window)
+        let currentFrame = readAXFrame(axElement) ?? window.frame
+        let result = try await applyFrame(originalFrame, to: axElement, appName: window.appName, specLabel: "原始尺寸")
+        return WindowResizeResult(
+            requestedFrame: result.requestedFrame,
+            actualFrame: result.actualFrame,
+            previousFrame: currentFrame,
+            didHitAppConstraint: result.didHitAppConstraint,
+            message: result.message
+        )
     }
 
     private func applyFrame(

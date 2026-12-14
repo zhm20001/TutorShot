@@ -17,6 +17,18 @@ struct TestRunner {
         }
     }
 
+    @MainActor
+    mutating func runAsync(_ name: String, _ body: @MainActor () async throws -> Void) async {
+        do {
+            try await body()
+            passed += 1
+            print("  PASS: \(name)")
+        } catch {
+            failed += 1
+            print("  FAIL: \(name) -> \(error)")
+        }
+    }
+
     func finish() -> Int32 {
         print("\nSummary: \(passed) passed, \(failed) failed")
         return failed == 0 ? 0 : 1
@@ -36,7 +48,8 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String, file: Stati
 
 @main
 struct CoreTestMain {
-    static func main() {
+    @MainActor
+    static func main() async {
         var runner = TestRunner()
         print("Running TutorShotCoreTests...")
 
@@ -312,7 +325,7 @@ struct CoreTestMain {
 
         RenderEngineTests.register(into: &runner)
         CompositeTests.register(into: &runner)
-        AutomationTests.register(into: &runner)
+        await AutomationTests.register(into: &runner)
 
         exit(runner.finish())
     }

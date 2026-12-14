@@ -2,8 +2,104 @@ import CoreGraphics
 import Foundation
 import TutorShotCore
 
+@MainActor
+private final class MockWindowDriver: WindowAutomationDriver {
+    var permissions = PermissionStatus(accessibilityGranted: true, screenRecordingGranted: true)
+    var windows: [CapturableWindowInfo]
+    var resizedSpecs: [WindowSizeSpec] = []
+    var restoredFrames: [CGRect] = []
+
+    init(windows: [CapturableWindowInfo]) {
+        self.windows = windows
+    }
+
+    func permissionStatus() -> PermissionStatus { permissions }
+    func listWindows() async -> [CapturableWindowInfo] { windows }
+
+    func resizeWindow(_ window: CapturableWindowInfo, spec: WindowSizeSpec) async throws -> WindowResizeResult {
+        resizedSpecs.append(spec)
+        let target: CGRect
+        switch spec {
+        case let .fixedSize(w, h):
+            target = CGRect(x: window.frame.minX, y: window.frame.minY, width: w, height: h)
+        case let .aspectRatio(rw, rh):
+            target = CGRect(x: window.frame.minX, y: window.frame.minY, width: 1200, height: (1200 * rh / rw).rounded())
+        case .keepCurrent:
+            target = window.frame
+        }
+        let previous = window.frame
+        if let idx = windows.firstIndex(where: { $0.id == window.id }) {
+            let old = windows[idx]
+            windows[idx] = CapturableWindowInfo(
+                id: old.id, pid: old.pid, appName: old.appName,
+                bundleIdentifier: old.bundleIdentifier, title: old.title, frame: target
+            )
+        }
+        return WindowResizeResult(
+            requestedFrame: target,
+            actualFrame: target,
+            previousFrame: previous,
+            didHitAppConstraint: false,
+            message: "resized"
+        )
+    }
+
+    func restoreWindow(_ window: CapturableWindowInfo, to originalFrame: CGRect) async throws -> WindowResizeResult {
+        restoredFrames.append(originalFrame)
+        if let idx = windows.firstIndex(where: { $0.id == window.id }) {
+            let old = windows[idx]
+            windows[idx] = CapturableWindowInfo(
+                id: old.id, pid: old.pid, appName: old.appName,
+                bundleIdentifier: old.bundleIdentifier, title: old.title, frame: originalFrame
+            )
+        }
+        return WindowResizeResult(
+            requestedFrame: originalFrame,
+            actualFrame: originalFrame,
+            previousFrame: window.frame,
+            didHitAppConstraint: false,
+            message: "restored"
+        )
+    }
+
+    func inspectUI(window: CapturableWindowInfo, query: String?, maxElements: Int) async throws -> UIInspectResult {
+        UIInspectResult(
+            windowID: window.id,
+            appName: window.appName,
+            windowTitle: window.title,
+            windowFrame: window.frame,
+            elements: [],
+            truncated: false
+        )
+    }
+
+    func captureWindow(windowID: CGWindowID, includeAppPopups: Bool) async throws -> CaptureOutput {
+        let win = windows.first(where: { $0.id == windowID }) ?? windows[0]
+        let ctx = CGContext(
+            data: nil,
+            width: 2400,
+            height: 1800,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.setFillColor(ColorRGBA.pureWhite.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: 2400, height: 1800))
+        return CaptureOutput(
+            image: ctx.makeImage()!,
+            backingScale: 2.0,
+            capturedCursor: CapturedCursor(originalPosition: NormalizedPoint(x: 0.5, y: 0.5)),
+            windowFrame: win.frame,
+            appName: win.appName,
+            windowTitle: win.title
+        )
+    }
+}
+
 enum AutomationTests {
-    static func register(into runner: inout TestRunner) {
+    @MainActor
+    static func register(into runner: inout TestRunner) async {
         runner.run("UIInspector normalizes element frame accurately and rejects outer wrappers/tiny noise") {
             let winFrame = CGRect(x: 100, y: 50, width: 1000, height: 800)
 
@@ -131,6 +227,129 @@ enum AutomationTests {
             let resp = try UnixSocketClient.send(req, socketPath: sockPath, timeoutSeconds: 5)
             try expect(resp.ok, "response should be ok")
             try expect(resp.data?.message == "echo:ping:Orca", "got \(resp.data?.message ?? "nil")")
+        }
+
+        runner.run("WorkspaceStore persists cli-state.json including savedWindowFrames") {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("TutorShotCLIState-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let store = WorkspaceStore(baseDirectory: tempDir)
+            let projID = UUID()
+            let shotID = UUID()
+            let origRect = CGRect(x: 120, y: 80, width: 1680, height: 960)
+            let state = CLISessionState(
+                activeProjectID: projID,
+                activePresetID: StylePreset.wechatTutorialPresetID,
+                selectedShotID: shotID,
+                selectedWindowID: 4242,
+                savedWindowFrames: ["4242": SavedWindowFrame(rect: origRect, appName: "Orca")]
+            )
+            try store.saveCLIState(state)
+
+            let loaded = store.loadCLIState()
+            try expect(loaded.activeProjectID == projID, "activeProjectID mismatch")
+            try expect(loaded.activePresetID == StylePreset.wechatTutorialPresetID, "activePresetID mismatch")
+            try expect(loaded.selectedShotID == shotID, "selectedShotID mismatch")
+            try expect(loaded.selectedWindowID == 4242, "selectedWindowID mismatch")
+            try expect(loaded.savedWindowFrames["4242"]?.cgRect == origRect, "savedWindowFrames rect mismatch")
+        }
+
+        await runner.runAsync("HeadlessAutomationEngine runs full standalone pipeline and restores window frame across invocations") {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("TutorShotHeadless-\(UUID().uuidString)", isDirectory: true)
+            let outDir = tempDir.appendingPathComponent("exported", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let store = WorkspaceStore(baseDirectory: tempDir)
+            let originalFrame = CGRect(x: 100, y: 60, width: 1600, height: 920)
+            let driver = MockWindowDriver(windows: [
+                CapturableWindowInfo(id: 9001, pid: 1234, appName: "Orca", title: "Workspace", frame: originalFrame)
+            ])
+            driver.permissions = PermissionStatus(accessibilityGranted: false, screenRecordingGranted: true)
+
+            // Invocation 1: ping + select-project + select-preset + resize
+            let engine1 = HeadlessAutomationEngine(store: store, driver: driver, initializeAppConnection: false)
+            let pingResp = await engine1.execute(AutomationRequest(command: .ping))
+            try expect(pingResp.ok, "ping should succeed")
+            try expect(pingResp.data?.ping?.mode == "standalone", "expected standalone mode")
+            try expect(pingResp.data?.ping?.socketPath == nil, "standalone should have nil socketPath")
+            try expect(pingResp.data?.ping?.permissionHint?.contains("宿主") == true, "missing host permission hint")
+
+            var selProj = AutomationRequest(command: .selectProject)
+            selProj.projectName = "公众号教程测试"
+            let projResp = await engine1.execute(selProj)
+            try expect(projResp.ok, "select-project failed: \(projResp.error ?? "")")
+
+            var selPreset = AutomationRequest(command: .selectPreset)
+            selPreset.presetNameOrID = "公众号"
+            let presetResp = await engine1.execute(selPreset)
+            try expect(presetResp.ok, "select-preset failed: \(presetResp.error ?? "")")
+            try expect(presetResp.data?.presets?.first?.id == StylePreset.wechatTutorialPresetID, "wrong preset selected")
+
+            var resizeReq = AutomationRequest(command: .resize)
+            resizeReq.app = "Orca"
+            let resizeResp = await engine1.execute(resizeReq)
+            try expect(resizeResp.ok, "resize failed: \(resizeResp.error ?? "")")
+            try expect(driver.resizedSpecs.last == .fixedSize(width: 1440, height: 1080), "resize should use active WeChat preset 1440x1080")
+
+            // Invocation 2 (brand new engine instance reading cli-state.json): capture x2 -> annotate -> stitch -> export -> resize --restore
+            let engine2 = HeadlessAutomationEngine(store: store, driver: driver, initializeAppConnection: false)
+            try expect(engine2.activePreset.id == StylePreset.wechatTutorialPresetID, "preset not restored from cli-state.json")
+            try expect(engine2.activeProject?.name == "公众号教程测试", "project not restored from cli-state.json")
+
+            var cap1 = AutomationRequest(command: .capture)
+            cap1.app = "Orca"
+            cap1.title = "步骤一"
+            let cap1Resp = await engine2.execute(cap1)
+            try expect(cap1Resp.ok, "capture 1 failed: \(cap1Resp.error ?? "")")
+            let shot1ID = cap1Resp.data!.shot!.id
+
+            var cap2 = AutomationRequest(command: .capture)
+            cap2.app = "Orca"
+            cap2.title = "步骤二"
+            let cap2Resp = await engine2.execute(cap2)
+            try expect(cap2Resp.ok, "capture 2 failed: \(cap2Resp.error ?? "")")
+            let shot2ID = cap2Resp.data!.shot!.id
+
+            var annReq = AutomationRequest(command: .annotate)
+            annReq.shotID = shot1ID
+            annReq.annotations = [
+                AnnotationOperationSpec(kind: .rectangle, rect: NormalizedRect(x: 0.1, y: 0.1, width: 0.2, height: 0.1), paddingPt: 6),
+                AnnotationOperationSpec(kind: .blur, rect: NormalizedRect(x: 0.7, y: 0.8, width: 0.2, height: 0.05))
+            ]
+            let annResp = await engine2.execute(annReq)
+            try expect(annResp.ok && annResp.data?.shot?.annotationCount == 2, "annotate failed")
+
+            var stitchReq = AutomationRequest(command: .stitch)
+            stitchReq.shotIDs = [shot1ID, shot2ID]
+            stitchReq.layout = .horizontal2
+            stitchReq.captions = ["打开设置", "点击确认"]
+            let stitchResp = await engine2.execute(stitchReq)
+            try expect(stitchResp.ok, "stitch failed: \(stitchResp.error ?? "")")
+            try expect(stitchResp.data?.composite?.exportScaleMode == "fixedWidth(1440)", "stitch should inherit 1440px width, got \(stitchResp.data?.composite?.exportScaleMode ?? "nil")")
+
+            var expReq = AutomationRequest(command: .export)
+            expReq.outDir = outDir.path
+            let expResp = await engine2.execute(expReq)
+            try expect(expResp.ok, "export failed: \(expResp.error ?? "")")
+            let exported = expResp.data?.exported ?? []
+            try expect(exported.count == 3, "expected 2 shots + 1 composite, got \(exported.count)")
+            for artifact in exported {
+                try expect(FileManager.default.fileExists(atPath: artifact.absolutePath), "missing exported file \(artifact.absolutePath)")
+                // 1440 content + 1px border each side = 1442px
+                try expect(artifact.width == 1442, "expected 1442px wide export, got \(artifact.width) for \(artifact.fileName)")
+            }
+
+            // Invocation 3: restore window frame across invocations
+            let engine3 = HeadlessAutomationEngine(store: store, driver: driver, initializeAppConnection: false)
+            var restoreReq = AutomationRequest(command: .resize)
+            restoreReq.app = "Orca"
+            restoreReq.restore = true
+            let restoreResp = await engine3.execute(restoreReq)
+            try expect(restoreResp.ok, "restore failed: \(restoreResp.error ?? "")")
+            try expect(driver.restoredFrames.last == originalFrame, "restored frame mismatch: \(String(describing: driver.restoredFrames.last))")
+            try expect(store.loadCLIState().savedWindowFrames["9001"] == nil, "savedWindowFrame should be cleared after restore")
         }
     }
 }

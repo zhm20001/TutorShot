@@ -168,6 +168,8 @@ public final class AppState {
     @ObservationIgnored private var undoHistories: [UUID: ShotUndoHistory] = [:]
     @ObservationIgnored private var delayedCaptureTask: Task<Void, Never>?
     @ObservationIgnored private var statusDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var lastLoadedDiskToken: String = ""
+    @ObservationIgnored private var lastLoadedCLIStateDate: Date?
 
     // Coordinator callbacks
     @ObservationIgnored public var onWindowModeChanged: ((WorkspaceWindowMode) -> Void)?
@@ -285,15 +287,37 @@ public final class AppState {
         do {
             let loadedPresets = try store.loadPresets()
             self.presets = loadedPresets
-            self.activePresetID = loadedPresets[0].id
+            let cliState = store.loadCLIState()
+            self.lastLoadedCLIStateDate = cliState.updatedAt
+
+            if let savedPresetID = cliState.activePresetID,
+               loadedPresets.contains(where: { $0.id == savedPresetID }) {
+                self.activePresetID = savedPresetID
+            } else {
+                self.activePresetID = loadedPresets[0].id
+            }
 
             let loadedProjects = try store.loadProjects(defaultPresetID: activePresetID)
             self.projects = loadedProjects
-            self.activeProjectID = loadedProjects[0].id
-            self.selectedShotID = loadedProjects[0].shots.last?.id
-            if let proj = activeProject, presets.contains(where: { $0.id == proj.defaultPresetID }) {
-                self.activePresetID = proj.defaultPresetID
+            if let savedProjID = cliState.activeProjectID,
+               loadedProjects.contains(where: { $0.id == savedProjID }) {
+                self.activeProjectID = savedProjID
+            } else {
+                self.activeProjectID = loadedProjects[0].id
             }
+            if let activeProj = activeProject {
+                if let savedShotID = cliState.selectedShotID,
+                   activeProj.shots.contains(where: { $0.id == savedShotID }) {
+                    self.selectedShotID = savedShotID
+                } else {
+                    self.selectedShotID = activeProj.shots.last?.id
+                }
+                if cliState.activePresetID == nil,
+                   presets.contains(where: { $0.id == activeProj.defaultPresetID }) {
+                    self.activePresetID = activeProj.defaultPresetID
+                }
+            }
+            self.lastLoadedDiskToken = store.workspaceModificationToken()
             rebuildSelectedPreview()
             preloadThumbnailsForActiveProject()
         } catch {
@@ -1336,15 +1360,94 @@ public final class AppState {
         return img
     }
 
+    /// Reloads presets and projects from disk when modified externally (e.g., by standalone `tutorshot` CLI).
+    public func reloadWorkspaceFromDiskIfNeeded(force: Bool = false) {
+        let currentToken = store.workspaceModificationToken()
+        guard force || currentToken != lastLoadedDiskToken else { return }
+
+        do {
+            let previousProjectID = activeProjectID
+            let previousShotID = selectedShotID
+            let previousCompositeID = selectedCompositeID
+
+            let loadedPresets = try store.loadPresets()
+            self.presets = loadedPresets
+
+            let cliState = store.loadCLIState()
+            let cliStateChanged = lastLoadedCLIStateDate.map { cliState.updatedAt > $0 } ?? false
+            self.lastLoadedCLIStateDate = cliState.updatedAt
+
+            if cliStateChanged,
+               let cliPresetID = cliState.activePresetID,
+               loadedPresets.contains(where: { $0.id == cliPresetID }) {
+                self.activePresetID = cliPresetID
+            } else if !loadedPresets.contains(where: { $0.id == activePresetID }) {
+                self.activePresetID = loadedPresets[0].id
+            }
+
+            let loadedProjects = try store.loadProjects(defaultPresetID: activePresetID)
+            self.projects = loadedProjects
+
+            if cliStateChanged,
+               let cliProjID = cliState.activeProjectID,
+               loadedProjects.contains(where: { $0.id == cliProjID }) {
+                self.activeProjectID = cliProjID
+            } else if loadedProjects.contains(where: { $0.id == previousProjectID }) {
+                self.activeProjectID = previousProjectID
+            } else {
+                self.activeProjectID = loadedProjects[0].id
+            }
+
+            rawImageCache.removeAll()
+            thumbnailCache.removeAll()
+            compositeThumbnailCache.removeAll()
+
+            if let proj = activeProject {
+                if let prevComp = previousCompositeID,
+                   proj.composites.contains(where: { $0.id == prevComp }) {
+                    self.selectedCompositeID = prevComp
+                    self.selectedShotID = nil
+                } else if cliStateChanged,
+                          let cliShot = cliState.selectedShotID,
+                          proj.shots.contains(where: { $0.id == cliShot }) {
+                    self.selectedCompositeID = nil
+                    self.selectedShotID = cliShot
+                } else if let prevShot = previousShotID,
+                          proj.shots.contains(where: { $0.id == prevShot }) {
+                    self.selectedCompositeID = nil
+                    self.selectedShotID = prevShot
+                } else {
+                    self.selectedCompositeID = nil
+                    self.selectedShotID = proj.shots.last?.id
+                }
+            }
+
+            self.lastLoadedDiskToken = store.workspaceModificationToken()
+            if selectedCompositeID != nil {
+                rebuildSelectedCompositePreview()
+            } else {
+                rebuildSelectedPreview()
+            }
+            preloadThumbnailsForActiveProject()
+            reportStatus(force ? "已从磁盘刷新图集与预设" : "检测到外部变更，已自动同步图集")
+        } catch {
+            if force {
+                reportError("从磁盘刷新图集失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
     // MARK: - Persistence & Feedback Helpers
 
     private func persistActiveProject() {
         guard let project = activeProject else { return }
         try? store.saveProject(project)
+        lastLoadedDiskToken = store.workspaceModificationToken()
     }
 
     private func persistPresets() {
         try? store.savePresets(presets)
+        lastLoadedDiskToken = store.workspaceModificationToken()
     }
 
     public func reportStatus(_ message: String, duration: Double = 3.2) {

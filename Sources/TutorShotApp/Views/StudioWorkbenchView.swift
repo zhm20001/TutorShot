@@ -131,6 +131,15 @@ public struct StudioWorkbenchView: View {
 
                 Spacer()
 
+                Button {
+                    state.reloadWorkspaceFromDiskIfNeeded(force: true)
+                } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("从磁盘刷新 CLI 新增的截图与预设 (⌘R)")
+
                 // Window mode switches: Mini right-side panel & Hide to Menu Bar
                 Button {
                     state.switchWindowMode(to: .miniCapture)

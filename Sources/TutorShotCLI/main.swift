@@ -4,14 +4,15 @@ import TutorShotCore
 
 @main
 struct TutorShotCLI {
-    static func main() {
+    @MainActor
+    static func main() async {
         let args = Array(CommandLine.arguments.dropFirst())
         if args.isEmpty || args.contains("-h") || args.contains("--help") || args.first == "help" {
             printHelp()
             exit(0)
         }
 
-        // Extract leading global flags so `--socket X --no-launch ping` and `ping --socket X` both work seamlessly
+        // Extract leading global flags so `--via-app --socket X ping` and `ping --via-app` both work seamlessly
         var subcommand: String?
         var rest: [String] = []
         var idx = 0
@@ -23,7 +24,7 @@ struct TutorShotCLI {
                     rest.append(args[idx + 1])
                     idx += 2
                     continue
-                } else if tok.hasPrefix("--socket=") || tok == "--no-launch" || tok == "--compact" {
+                } else if tok.hasPrefix("--socket=") || tok == "--via-app" || tok == "--no-launch" || tok == "--compact" {
                     rest.append(tok)
                     idx += 1
                     continue
@@ -44,12 +45,19 @@ struct TutorShotCLI {
         }
 
         let parsed = parseFlags(rest)
+        let useIPC = parsed.booleans.contains("via-app") || parsed.values["socket"] != nil
         let socketPath = parsed.values["socket"] ?? AutomationConfig.defaultSocketPath()
         let allowAutoLaunch = !parsed.booleans.contains("no-launch")
 
         do {
             let request = try buildRequest(subcommand: resolvedSubcommand, parsed: parsed)
-            let response = try sendWithOptionalLaunch(request, socketPath: socketPath, allowAutoLaunch: allowAutoLaunch)
+            let response: AutomationResponse
+            if useIPC {
+                response = try sendWithOptionalLaunch(request, socketPath: socketPath, allowAutoLaunch: allowAutoLaunch)
+            } else {
+                let engine = HeadlessAutomationEngine()
+                response = await engine.execute(request)
+            }
             let encoder = AutomationConfig.makeEncoder(pretty: !parsed.booleans.contains("compact"))
             let outData = try encoder.encode(response)
             if let str = String(data: outData, encoding: .utf8) {
@@ -426,16 +434,20 @@ struct TutorShotCLI {
 
     private static func printHelp() {
         print("""
-        tutorshot-cli — Local automation CLI for TutorShot.app (JSON stdout)
+        tutorshot — Standalone headless tutorial capture & annotation CLI for macOS (JSON stdout)
+
+        Runs directly in-process by default (no TutorShot.app required, no Dock icon).
+        TCC permissions (Screen Recording & Accessibility) are inherited from your host terminal / Orca.
 
         GLOBAL OPTIONS:
-          --socket <path>       Override IPC socket path (default: /tmp/tutorshot-<uid>.sock)
-          --no-launch           Do not auto-launch TutorShot.app if socket is offline
           --compact             Print single-line compact JSON
+          --via-app             Route command over Unix-socket IPC to running TutorShot.app (legacy mode)
+          --socket <path>       Override IPC socket path (implies --via-app; default: /tmp/tutorshot-<uid>.sock)
+          --no-launch           With --via-app, do not auto-launch TutorShot.app if socket is offline
 
         SUBCOMMANDS:
           ping
-              Check TutorShot.app status, active project/preset, and macOS TCC permissions.
+              Check runtime mode (standalone/ipc), active project/preset, and macOS TCC permissions.
 
           windows
               List visible capturable application windows with windowID and frame.

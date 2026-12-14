@@ -86,6 +86,8 @@ final class TutorShotApplicationDelegate: NSObject, NSApplicationDelegate {
         resizeItem.keyEquivalentModifierMask = [.command, .option]
         captureMenu.addItem(resizeItem)
         captureMenu.addItem(.separator())
+        captureMenu.addItem(withTitle: "从磁盘刷新图集", action: #selector(actionReloadFromDisk), keyEquivalent: "r")
+        captureMenu.addItem(.separator())
         captureMenu.addItem(withTitle: "导出当前截图...", action: #selector(actionExportSingle), keyEquivalent: "e")
         let batchItem = NSMenuItem(title: "批量导出当前教程...", action: #selector(actionExportBatch), keyEquivalent: "E")
         batchItem.keyEquivalentModifierMask = [.command, .shift]
@@ -145,6 +147,7 @@ final class TutorShotApplicationDelegate: NSObject, NSApplicationDelegate {
     @objc private func actionCaptureNow() { Task { await appState?.captureNow() } }
     @objc private func actionCaptureDelayed() { appState?.startDelayedCapture() }
     @objc private func actionResizeTarget() { Task { await appState?.resizeTargetWindow() } }
+    @objc private func actionReloadFromDisk() { appState?.reloadWorkspaceFromDiskIfNeeded(force: true) }
     @objc private func actionExportSingle() { appState?.exportSelectedShotWithPanel() }
     @objc private func actionExportBatch() { appState?.batchExportProjectWithPanel() }
     @objc private func actionStudioMode() { appState?.revealMainWindow(mode: .studio) }
