@@ -351,5 +351,108 @@ enum AutomationTests {
             try expect(driver.restoredFrames.last == originalFrame, "restored frame mismatch: \(String(describing: driver.restoredFrames.last))")
             try expect(store.loadCLIState().savedWindowFrames["9001"] == nil, "savedWindowFrame should be cleared after restore")
         }
+
+        await runner.runAsync("WebEditorAPIHandler and LocalHTTPServer serve HTML, persist shot edits, and render via RenderEngine") {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("TutorShotWebEditor-\(UUID().uuidString)", isDirectory: true)
+            let outDir = tempDir.appendingPathComponent("web-export", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let store = WorkspaceStore(baseDirectory: tempDir)
+            let presets = try store.loadPresets()
+            let wechatPreset = presets.first(where: { $0.id == StylePreset.wechatTutorialPresetID })!
+
+            var project = TutorialProject(name: "Web编辑测试", defaultPresetID: wechatPreset.id)
+            let shot = Shot(
+                title: "原始标题",
+                sourceAppName: "Orca",
+                rawPixelWidth: 2400,
+                rawPixelHeight: 1800,
+                backingScale: 2.0,
+                capturedCursor: CapturedCursor(originalPosition: NormalizedPoint(x: 0.4, y: 0.5)),
+                presetID: wechatPreset.id
+            )
+            // Create 2400x1800 raw PNG
+            let ctx = CGContext(
+                data: nil, width: 2400, height: 1800,
+                bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            ctx.setFillColor(ColorRGBA.pureWhite.cgColor)
+            ctx.fill(CGRect(x: 0, y: 0, width: 2400, height: 1800))
+            _ = try store.saveRawImage(ctx.makeImage()!, projectID: project.id, shotID: shot.id)
+            project.shots.append(shot)
+            try store.saveProject(project)
+
+            let handler = WebEditorAPIHandler(store: store, initialProjectID: project.id, initialShotID: shot.id)
+
+            // 1. HTML page & state
+            let htmlResp = handler.handle(LocalHTTPRequest(method: "GET", path: "/"))
+            try expect(htmlResp.statusCode == 200, "GET / expected 200")
+            try expect(String(data: htmlResp.body, encoding: .utf8)?.contains("TutorShot Web Canvas") == true, "HTML missing title")
+
+            let stateResp = handler.handle(LocalHTTPRequest(method: "GET", path: "/api/state"))
+            try expect(stateResp.statusCode == 200, "GET /api/state expected 200")
+            let decodedState = try AutomationConfig.makeDecoder().decode(WebEditorStateDTO.self, from: stateResp.body)
+            try expect(decodedState.project.shots.count == 1, "expected 1 shot in web state")
+
+            // 2. Save edited shot (crop + rectangle annotation + updated title)
+            let updatePayload = WebShotUpdateRequest(
+                title: "微调后标题",
+                presetID: wechatPreset.id,
+                cropRect: NormalizedRect(x: 0.0, y: 0.0, width: 0.5, height: 0.5),
+                annotations: [
+                    AnnotationItem.rectangle(rect: NormalizedRect(x: 0.1, y: 0.1, width: 0.2, height: 0.15))
+                ]
+            )
+            let updateBody = try AutomationConfig.makeEncoder().encode(updatePayload)
+            let saveResp = handler.handle(LocalHTTPRequest(
+                method: "POST",
+                path: "/api/projects/\(project.id.uuidString)/shots/\(shot.id.uuidString)",
+                body: updateBody
+            ))
+            try expect(saveResp.statusCode == 200, "POST shot update expected 200, got \(saveResp.statusCode)")
+
+            // Verify persisted on disk
+            let reloadedProjects = try store.loadProjects(defaultPresetID: wechatPreset.id)
+            let persistedShot = reloadedProjects.first(where: { $0.id == project.id })?.shots.first(where: { $0.id == shot.id })
+            try expect(persistedShot?.title == "微调后标题", "persisted title mismatch")
+            try expect(persistedShot?.annotations.count == 1, "persisted annotation count mismatch")
+            try expect(persistedShot?.cropRect != nil, "persisted cropRect missing")
+
+            // 3. Render via RenderEngine (cropped 1200x900 <= maxWidth(1440) -> stays 1200x900 + 1px border = 1202x902)
+            let renderResp = handler.handle(LocalHTTPRequest(
+                method: "GET",
+                path: "/api/projects/\(project.id.uuidString)/shots/\(shot.id.uuidString)/render"
+            ))
+            try expect(renderResp.statusCode == 200, "GET render expected 200")
+            try expect(renderResp.contentType == "image/png", "expected image/png")
+            try expect(renderResp.headers["X-Rendered-Width"] == "1202", "expected 1202px width, got \(renderResp.headers["X-Rendered-Width"] ?? "nil")")
+            try expect(renderResp.headers["X-Rendered-Height"] == "902", "expected 902px height, got \(renderResp.headers["X-Rendered-Height"] ?? "nil")")
+            try expect(renderResp.body.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]), "render body is not valid PNG")
+
+            // 4. Batch export API writes PNG to disk
+            let exportBody = try AutomationConfig.makeEncoder().encode(WebBatchExportRequest(outDir: outDir.path, includeComposites: true))
+            let exportResp = handler.handle(LocalHTTPRequest(
+                method: "POST",
+                path: "/api/projects/\(project.id.uuidString)/export",
+                body: exportBody
+            ))
+            try expect(exportResp.statusCode == 200, "POST batch export expected 200")
+            try expect(FileManager.default.fileExists(atPath: outDir.appendingPathComponent("step-01.png").path), "batch export PNG not written")
+
+            // 5. Real TCP loopback test on 127.0.0.1 ephemeral port
+            let server = LocalHTTPServer(port: 0, handler: handler)
+            try server.start()
+            defer { server.stop() }
+            try expect(server.boundPort > 0, "ephemeral port should be assigned")
+
+            let healthURL = URL(string: "\(server.baseURLString)/api/health")!
+            let (healthData, httpResp) = try await URLSession.shared.data(from: healthURL)
+            let status = (httpResp as? HTTPURLResponse)?.statusCode ?? 0
+            try expect(status == 200, "loopback GET /api/health failed with status \(status)")
+            try expect(String(data: healthData, encoding: .utf8)?.contains("web-editor") == true, "unexpected health payload")
+        }
     }
 }

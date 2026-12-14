@@ -31,45 +31,55 @@
 | `Delete` | 删除当前选中的标注 |
 | `⌘Q` 或关闭主窗 | 彻底退出 TutorShot |
 
-## 构建与运行
+## 构建与安装（推荐：无头直连 CLI-First 模式）
 
 ```bash
 # 运行核心单元测试
 swift run TutorShotCoreTests
 
-# 构建并自签名 macOS .app 安装包
-./scripts/build-app.sh
+# 一键编译并安装独立无头 CLI 到 /opt/homebrew/bin/tutorshot（同时软链 tutorshot-cli）
+./scripts/install-cli.sh
+```
 
-# 启动应用
+> **为什么推荐无头 CLI？**
+> `tutorshot` 默认直接进程内调用 `TutorShotCore`，**不依赖 `TutorShot.app`、不弹 Dock 图标、不折腾 ad-hoc 签名**。录屏与辅助功能权限直接归属你的宿主应用（Orca / Terminal / iTerm2），重编更新 CLI 100 次都无需重新授权。
+
+如需使用原生 SwiftUI 离线画布（支持 `⌘R` / 回前台自动从磁盘热刷新 CLI 新增的截图与预设，纯编辑导出无需系统权限）：
+
+```bash
+./scripts/build-app.sh
 open dist/TutorShot.app
 ```
 
-首次启动时，请按软件顶部提示在「系统设置 -> 隐私与安全性」中为 **TutorShot** 开启：
-1. **辅助功能**（用于自动调整目标应用窗口比例、还原尺寸及 AI 控件坐标探测）
-2. **录屏与系统录音**（用于无阴影抓取单应用窗口）
+## AI 自动化与本地网页微调画布（CLI + `tutorshot edit` + Skill）
 
-## AI 自动化操作（CLI + Skill）
-
-`TutorShot.app` 运行时会自动监听本机用户私有 Unix Socket（`/tmp/tutorshot-<uid>.sock`），随软件退出自动清理，零后台常驻。
-
-内置命令行位于打包后的 `.app` 内：
 ```bash
-CLI="dist/TutorShot.app/Contents/MacOS/tutorshot-cli"
+# 1. 检查无头模式状态与宿主权限
+tutorshot ping
 
-# 检查状态与权限（未启动时自动后台拉起 TutorShot.app）
-$CLI ping
+# 2. 建项目 + 一键套用官方「微信公众号 4:3 · 1440×1080 · 1px 细框」预设
+tutorshot select-project --name "Orca 快速入门"
+tutorshot select-preset --preset "公众号"   # 支持别名：微信 / wechat / weixin / mp
 
-# 列出窗口、调整比例、探测窗口内控件精准归一化坐标
-$CLI windows
-$CLI resize --app Orca --ratio 4:3
-$CLI inspect-ui --app Orca --query "设置"
+# 3. 调整窗口（省略尺寸参数即按当前预设 1440×1080 执行，小屏自动 4:3 等比收缩）
+tutorshot resize --app Orca
+tutorshot inspect-ui --app Orca --query "设置"
 
-# 抓图、精准画红框与带圆心光标、横向三连拼图、导出清单
-$CLI capture --app Orca --title "步骤 1"
-$CLI annotate --rect 0.1,0.2,0.15,0.05 --rect-padding 6 --cursor-pos 0.175,0.225
-$CLI stitch --layout horizontal3 --captions "打开菜单|开启开关|保存"
-$CLI export --out ./tutorial-images
+# 4. 抓图、精准画红框与带圆心光标、拼图（自动沿用 1440px 宽）、导出清单
+tutorshot capture --app Orca --title "步骤 1"
+tutorshot annotate --rect 0.1,0.2,0.15,0.05 --rect-padding 6 --cursor-pos 0.175,0.225
+tutorshot stitch --layout horizontal3 --captions "打开菜单|开启开关|保存"
+tutorshot export --out ./tutorial-images
+
+# 5. 打开内置零依赖本地网页微调画布（直接读写 project.json，后端 RenderEngine 像素级预览与导出）
+tutorshot edit --project "Orca 快速入门"          # 默认自动打开浏览器，Ctrl+C 优雅退出
+tutorshot edit --port 48120 --no-open             # 指定端口且仅输出 URL
+
+# 6. 跨命令还原目标应用窗口原始尺寸
+tutorshot resize --app Orca --restore
 ```
+
+> 如需兼容旧版 Unix Socket IPC 模式，可显式传 `--via-app` 或 `--socket /tmp/tutorshot-<uid>.sock`。
 
 配套 Agent Skill 位于 `skills/tutorshot/SKILL.md`（并已同步安装到 `~/.agents/skills/tutorshot/SKILL.md`），在单次对话中直接让 AI「用 TutorShot 帮我写一篇 XX 教程」即可自动完成全流程。
 

@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import TutorShotCore
 
@@ -45,6 +46,16 @@ struct TutorShotCLI {
         }
 
         let parsed = parseFlags(rest)
+        if resolvedSubcommand == "edit" {
+            do {
+                try await runWebEditor(parsed: parsed)
+                exit(0)
+            } catch {
+                fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        }
+
         let useIPC = parsed.booleans.contains("via-app") || parsed.values["socket"] != nil
         let socketPath = parsed.values["socket"] ?? AutomationConfig.defaultSocketPath()
         let allowAutoLaunch = !parsed.booleans.contains("no-launch")
@@ -378,7 +389,115 @@ struct TutorShotCLI {
             return try AutomationConfig.makeDecoder().decode(AutomationRequest.self, from: jsonData)
 
         default:
-            throw CLIError("未知子命令：\(subcommand)。运行 tutorshot-cli --help 查看可用命令。")
+            throw CLIError("未知子命令：\(subcommand)。运行 tutorshot --help 查看可用命令。")
+        }
+    }
+
+    // MARK: - Built-in Local Web Canvas (`tutorshot edit`)
+
+    @MainActor
+    private static func runWebEditor(parsed: ParsedArgs) async throws {
+        HeadlessAutomationEngine.ensureHeadlessAppConnection()
+        let store = WorkspaceStore()
+        let presets = try store.loadPresets()
+        var cliState = store.loadCLIState()
+        let defaultPresetID = cliState.activePresetID ?? presets[0].id
+        let projects = try store.loadProjects(defaultPresetID: defaultPresetID)
+
+        var initialProjectID: UUID? = cliState.activeProjectID
+        if let projArg = parsed.values["project"]?.trimmingCharacters(in: .whitespacesAndNewlines), !projArg.isEmpty {
+            if let uuid = UUID(uuidString: projArg), projects.contains(where: { $0.id == uuid }) {
+                initialProjectID = uuid
+            } else if let byName = projects.first(where: { $0.name.localizedCaseInsensitiveCompare(projArg) == .orderedSame }) {
+                initialProjectID = byName.id
+            } else if let partial = projects.first(where: { $0.name.localizedCaseInsensitiveContains(projArg) }) {
+                initialProjectID = partial.id
+            } else {
+                throw CLIError("找不到教程项目：\(projArg)")
+            }
+            cliState.activeProjectID = initialProjectID
+            try? store.saveCLIState(cliState)
+        }
+
+        var initialShotID: UUID?
+        if let shotStr = parsed.values["shot"]?.trimmingCharacters(in: .whitespacesAndNewlines), !shotStr.isEmpty {
+            guard let uuid = UUID(uuidString: shotStr) else {
+                throw CLIError("无效的 shot UUID：\(shotStr)")
+            }
+            initialShotID = uuid
+        }
+
+        let explicitPort: UInt16?
+        if let portStr = parsed.values["port"] {
+            guard let p = UInt16(portStr) else {
+                throw CLIError("无效的端口号：\(portStr)（范围 0~65535）")
+            }
+            explicitPort = p
+        } else {
+            explicitPort = nil
+        }
+
+        let handler = WebEditorAPIHandler(
+            store: store,
+            initialProjectID: initialProjectID,
+            initialShotID: initialShotID
+        )
+
+        let server: LocalHTTPServer
+        if let port = explicitPort {
+            let srv = LocalHTTPServer(port: port, handler: handler)
+            try srv.start()
+            server = srv
+        } else {
+            // Try tidy default port 48120 first, falling back to an ephemeral OS port if occupied.
+            let preferred = LocalHTTPServer(port: 48120, handler: handler)
+            do {
+                try preferred.start()
+                server = preferred
+            } catch {
+                let fallback = LocalHTTPServer(port: 0, handler: handler)
+                try fallback.start()
+                server = fallback
+            }
+        }
+
+        let urlString = server.baseURLString + "/"
+        print("TutorShot Web Editor listening at \(urlString)")
+        print("Press Ctrl+C to stop.")
+        fflush(stdout)
+
+        if !parsed.booleans.contains("no-open") {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            proc.arguments = [urlString]
+            try? proc.run()
+        }
+
+        await waitForTerminationSignal()
+        server.stop()
+        print("\nTutorShot Web Editor stopped.")
+        fflush(stdout)
+    }
+
+    private static func waitForTerminationSignal() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            signal(SIGINT, SIG_IGN)
+            signal(SIGTERM, SIG_IGN)
+            let sigQueue = DispatchQueue(label: "com.tutorshot.cli.signals")
+            let intSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: sigQueue)
+            let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: sigQueue)
+            var resumed = false
+            let finish: () -> Void = {
+                guard !resumed else { return }
+                resumed = true
+                intSrc.cancel()
+                termSrc.cancel()
+                continuation.resume()
+            }
+            intSrc.setEventHandler(handler: finish)
+            termSrc.setEventHandler(handler: finish)
+            intSrc.resume()
+            termSrc.resume()
         }
     }
 
@@ -495,6 +614,11 @@ struct TutorShotCLI {
 
           export --out <dir> [--shot <uuid> | --composite <uuid>] [--no-composites]
               Render & export final images and return a JSON manifest for Markdown authoring.
+
+          edit [--project <name>] [--shot <uuid>] [--port <port>] [--no-open]
+              Start the built-in zero-dependency local web canvas editor on 127.0.0.1.
+              Edits project.json directly and previews/exports via TutorShotCore.RenderEngine.
+              Press Ctrl+C to exit cleanly.
 
           raw [--json '<AutomationRequest JSON>']
               Send raw AutomationRequest JSON (from --json or stdin).

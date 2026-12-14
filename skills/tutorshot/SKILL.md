@@ -1,11 +1,11 @@
 ---
 name: tutorshot
-description: Automate styled macOS tutorial screenshots, precision UI annotations, multi-step composite strips, and illustrated Markdown guides via the standalone headless tutorshot CLI (and optional offline canvas). Use when authoring an app tutorial, capturing fixed-ratio (e.g. 4:3) shadow-free window shots, highlighting buttons with red boxes or target-circle cursors, or stitching consecutive step images.
+description: Automate styled macOS tutorial screenshots, precision UI annotations, multi-step composite strips, and illustrated Markdown guides via the standalone headless tutorshot CLI (and built-in local web canvas `tutorshot edit`). Use when authoring an app tutorial, capturing fixed-ratio (e.g. 4:3) shadow-free window shots, highlighting buttons with red boxes or target-circle cursors, or stitching consecutive step images.
 ---
 
 # TutorShot — Automated Tutorial Capture & Annotation
 
-Run the standalone headless `tutorshot` CLI directly in-process over `TutorShotCore` — **no `TutorShot.app` launch, no Dock icon, no Unix socket required**. Every command outputs structured JSON on `stdout` and persists shots, annotations, and composites non-destructively in `~/Library/Application Support/TutorShot/` (shared with `TutorShot.app` offline canvas).
+Run the standalone headless `tutorshot` CLI directly in-process over `TutorShotCore` — **no `TutorShot.app` launch, no Dock icon, no Unix socket required**. Every command outputs structured JSON on `stdout` and persists shots, annotations, and composites non-destructively in `~/Library/Application Support/TutorShot/` (shared with both the built-in `tutorshot edit` local web canvas and the optional `TutorShot.app` offline canvas).
 
 Because `tutorshot` runs headless in-process, macOS Screen Recording and Accessibility TCC permissions are inherited directly from the host app (e.g. Orca / Terminal / iTerm2) — rebuilding `tutorshot` never invalidates permissions.
 
@@ -79,10 +79,14 @@ When 2–6 consecutive shots illustrate one short interaction sequence (e.g., op
 
 *Done when*: each grouped sub-flow has a `compositeID`.
 
-### 6. Export Manifest & Write Markdown Tutorial
+### 6. Export Manifest, Optional Human Tweak (`tutorshot edit`), & Write Markdown Tutorial
 1. Run `$CLI export --out "<images-dir>"` (use `--no-composites` only if composites should be excluded).
 2. Visually inspect key exported files from `data.exported[].absolutePath` to confirm clean `1px/2px` borders, zero unwanted transparency, crisp alignment, readable callouts, and (for WeChat) `4:3 ~ 2:1` framing with `1080~1440px` width (`≥ 900px` for local crops).
 3. Write the Markdown tutorial referencing the exported images with relative paths, concise action-first step prose, and matching step numbers.
-4. Note to the user that all shots, vector boxes, cursors, and composites are saved non-destructively in `~/Library/Application Support/TutorShot/` and can be tweaked offline anytime in `TutorShot.app` (press `Cmd+R` or refocus window to hot-reload), and restore the target window with `$CLI resize --app "<App>" --restore` if requested.
+4. Let the user know they can visually fine-tune any red box, arrow, blur, cursor, or WeChat-ratio crop anytime via the built-in zero-dependency local web editor:
+   ```bash
+   tutorshot edit --project "<tutorial-title>"   # opens http://127.0.0.1:<port>/ in browser (use --no-open to print URL only, Ctrl+C to exit)
+   ```
+   (Or open `TutorShot.app` offline canvas and press `Cmd+R` to hot-reload.) Restore the target window with `$CLI resize --app "<App>" --restore` if requested.
 
 *Done when*: all referenced image files exist at their Markdown paths and passed visual inspection.
