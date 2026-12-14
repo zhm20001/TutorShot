@@ -187,6 +187,19 @@ enum AutomationTests {
             try expect(AutomationConfig.parseRatioSpec("invalid") == nil, "invalid should return nil")
         }
 
+        runner.run("AutomationOperations.resolveWindow matches bundleIdentifier aliases like codex -> com.openai.codex") {
+            let windows = [
+                CapturableWindowInfo(id: 1, pid: 10, appName: "Orca", bundleIdentifier: "com.stablyai.orca", title: "Orca", frame: CGRect(x: 0, y: 0, width: 1000, height: 800)),
+                CapturableWindowInfo(id: 2, pid: 20, appName: "ChatGPT", bundleIdentifier: "com.openai.codex", title: "识别文字", frame: CGRect(x: 0, y: 0, width: 1440, height: 1080))
+            ]
+            let byAlias = try AutomationOperations.resolveWindow(app: "codex", windowID: nil, in: windows)
+            try expect(byAlias.id == 2, "expected codex to match com.openai.codex, got \(byAlias.appName)")
+            let byFullBundle = try AutomationOperations.resolveWindow(app: "com.openai.codex", windowID: nil, in: windows)
+            try expect(byFullBundle.id == 2, "expected full bundle ID match")
+            let byAppName = try AutomationOperations.resolveWindow(app: "Orca", windowID: nil, in: windows)
+            try expect(byAppName.id == 1, "expected Orca appName match")
+        }
+
         runner.run("StylePreset.match resolves WeChat preset by Chinese name, English aliases, and UUID") {
             let presets = StylePreset.builtInPresets
             let expectedID = StylePreset.wechatTutorialPresetID

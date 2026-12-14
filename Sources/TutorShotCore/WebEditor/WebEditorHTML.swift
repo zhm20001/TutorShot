@@ -767,10 +767,13 @@ function drawCanvas() {
     drawAnnotation(ann, w, h, vScale, ann.id === S.selectedAnnID);
   }
 
-  // 3. Cursor
+  // 3. Cursor (skip unmoved cursors captured outside window, matching RenderEngine)
   const curStyle = effectiveCursor(shot);
-  if (curStyle.isVisible && shot.capturedCursor && shot.capturedCursor.currentPosition) {
-    const p = shot.capturedCursor.currentPosition;
+  const cc = shot.capturedCursor;
+  const cursorMoved = cc && cc.originalPosition && cc.currentPosition &&
+    (cc.currentPosition.x !== cc.originalPosition.x || cc.currentPosition.y !== cc.originalPosition.y);
+  if (curStyle.isVisible && cc && cc.currentPosition && (cc.wasInsideWindow !== false || cursorMoved)) {
+    const p = cc.currentPosition;
     drawCursor(p.x * w, p.y * h, curStyle, vScale);
   }
 
@@ -1191,6 +1194,7 @@ canvas.addEventListener('pointermove', (ev) => {
 
   if (d.type === 'cursor') {
     shot.capturedCursor.currentPosition = { x: pt.nx, y: pt.ny };
+    shot.capturedCursor.wasInsideWindow = true;
     setDirty(true); drawCanvas();
     return;
   }

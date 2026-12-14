@@ -159,8 +159,8 @@ public final class RenderEngine: @unchecked Sendable {
             ctx.restoreGState()
         }
 
-        // 8. Draw custom cursor overlay
-        if includeCursor, cursorStyle.isVisible, let cursor = shot.capturedCursor {
+        // 8. Draw custom cursor overlay (skip unmoved cursors captured outside the target window)
+        if includeCursor, cursorStyle.isVisible, let cursor = shot.capturedCursor, cursor.shouldRender {
             let cursorPixel = ScreenGeometry.rawNormalizedToContentPixel(
                 cursor.currentPosition,
                 cropRect: shot.cropRect,

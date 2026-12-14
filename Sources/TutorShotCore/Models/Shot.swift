@@ -14,6 +14,11 @@ public struct CapturedCursor: Codable, Equatable, Hashable, Sendable {
         self.currentPosition = currentPosition ?? originalPosition
         self.wasInsideWindow = wasInsideWindow
     }
+
+    /// Renders only if the cursor was captured inside the window or was explicitly repositioned by the user/CLI.
+    public var shouldRender: Bool {
+        wasInsideWindow || currentPosition != originalPosition
+    }
 }
 
 public struct ShotStyleOverride: Codable, Equatable, Hashable, Sendable {

@@ -91,6 +91,40 @@ enum RenderEngineTests {
             try expect(gapPx.r > 240 && gapPx.g > 240 && gapPx.b > 240, "gap inside ring should stay white, got \(gapPx)")
         }
 
+        runner.run("RenderEngine skips unmoved cursor captured outside window but renders once repositioned") {
+            let raw = makeSolidImage(width: 200, height: 200, color: .pureWhite)
+            let preset = StylePreset(
+                name: "OutsideCursor",
+                frameStyle: FrameStyle(borderWidthPx: 0, paddingPx: 0),
+                cursorStyle: CursorStyle(isVisible: true, shape: .targetCircle, diameter: 40),
+                exportSpec: ExportSpec(scaleMode: .original)
+            )
+            let outsideShot = Shot(
+                title: "Outside",
+                sourceAppName: "ChatGPT",
+                rawPixelWidth: 200,
+                rawPixelHeight: 200,
+                backingScale: 1.0,
+                capturedCursor: CapturedCursor(
+                    originalPosition: NormalizedPoint(x: 1.0, y: 0.5),
+                    currentPosition: NormalizedPoint(x: 1.0, y: 0.5),
+                    wasInsideWindow: false
+                ),
+                presetID: preset.id
+            )
+            let engine = RenderEngine()
+            let clean = try engine.render(rawImage: raw, shot: outsideShot, preset: preset)
+            let edgePx = samplePixelRGBA(clean.image, x: 199, y: 100)
+            try expect(edgePx.r > 240 && edgePx.g > 240 && edgePx.b > 240, "unmoved out-of-window cursor should not paint edge, got \(edgePx)")
+
+            // Once explicitly moved inside, it should render
+            var movedShot = outsideShot
+            movedShot.capturedCursor?.currentPosition = NormalizedPoint(x: 0.5, y: 0.5)
+            let movedRendered = try engine.render(rawImage: raw, shot: movedShot, preset: preset)
+            let centerPx = samplePixelRGBA(movedRendered.image, x: 100, y: 100)
+            try expect(centerPx.r > 200 && centerPx.g < 100, "repositioned cursor should render red dot, got \(centerPx)")
+        }
+
         runner.run("RenderEngine applies crop, fixedWidth scaling, and 1px border at final resolution") {
             let raw = makeSolidImage(width: 400, height: 300, color: .pureWhite)
             let preset = StylePreset(

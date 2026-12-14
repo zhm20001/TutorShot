@@ -19,9 +19,20 @@ public enum AutomationOperations {
             let matches = windows.filter {
                 $0.appName.localizedCaseInsensitiveContains(appQuery)
                     || $0.displayLabel.localizedCaseInsensitiveContains(appQuery)
+                    || ($0.bundleIdentifier?.localizedCaseInsensitiveContains(appQuery) ?? false)
             }
             if let exactApp = matches.first(where: { $0.appName.localizedCaseInsensitiveCompare(appQuery) == .orderedSame }) {
                 return exactApp
+            }
+            if let exactBundle = matches.first(where: {
+                $0.bundleIdentifier?.localizedCaseInsensitiveCompare(appQuery) == .orderedSame
+            }) {
+                return exactBundle
+            }
+            if let bundleLastComponent = matches.first(where: {
+                $0.bundleIdentifier?.split(separator: ".").last?.caseInsensitiveCompare(appQuery) == .orderedSame
+            }) {
+                return bundleLastComponent
             }
             if let first = matches.first {
                 return first
@@ -82,9 +93,10 @@ public enum AutomationOperations {
         if let pos = req.cursorPosition {
             if var c = shot.capturedCursor {
                 c.currentPosition = pos.clampedToUnit
+                c.wasInsideWindow = true
                 shot.capturedCursor = c
             } else {
-                shot.capturedCursor = CapturedCursor(originalPosition: pos.clampedToUnit)
+                shot.capturedCursor = CapturedCursor(originalPosition: pos.clampedToUnit, wasInsideWindow: true)
             }
         }
 
