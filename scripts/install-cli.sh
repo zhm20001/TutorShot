@@ -2,7 +2,16 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-INSTALL_DIR="${INSTALL_DIR:-/opt/homebrew/bin}"
+
+if [[ -z "${INSTALL_DIR:-}" ]]; then
+    if [[ -d "/opt/homebrew/bin" && -w "/opt/homebrew/bin" ]]; then
+        INSTALL_DIR="/opt/homebrew/bin"
+    elif [[ -d "/usr/local/bin" && -w "/usr/local/bin" ]]; then
+        INSTALL_DIR="/usr/local/bin"
+    else
+        INSTALL_DIR="$HOME/.local/bin"
+    fi
+fi
 
 echo "==> Building standalone tutorshot CLI (release)..."
 cd "$ROOT_DIR"
@@ -29,3 +38,6 @@ chmod a+rx "$INSTALL_DIR/tutorshot"
 
 echo "==> Installed successfully:"
 ls -la "$INSTALL_DIR/tutorshot" "$INSTALL_DIR/tutorshot-cli"
+if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
+    echo "NOTE: Add '$INSTALL_DIR' to your PATH to invoke 'tutorshot' directly."
+fi

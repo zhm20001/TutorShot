@@ -12,7 +12,7 @@ Because `tutorshot` runs headless in-process, macOS Screen Recording and Accessi
 ## Binary Discovery
 
 Locate `tutorshot` in this order (set `CLI=...` for the rest of the run):
-1. `/opt/homebrew/bin/tutorshot` (shared across user accounts, including `demo`)
+1. `/opt/homebrew/bin/tutorshot` (default install path from `./scripts/install-cli.sh`)
 2. `which tutorshot` or `which tutorshot-cli`
 3. `/Applications/TutorShot.app/Contents/MacOS/tutorshot` (or `tutorshot-cli`)
 4. Run `$CLI --help` whenever you need exact flag syntax or enum names. (Pass `--via-app` only if you explicitly want to route over legacy Unix-socket IPC to a running `TutorShot.app`.)
