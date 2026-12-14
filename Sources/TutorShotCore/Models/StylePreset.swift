@@ -181,12 +181,35 @@ public enum ExportScaleMode: Codable, Equatable, Hashable, Sendable {
     case original
     case logical1x
     case fixedWidth(Int)
+    /// Downsamples proportionally when pixel width exceeds the limit; never upscales smaller crops.
+    case maxWidth(Int)
 
     public var displayName: String {
         switch self {
         case .original: return "原始 Retina 分辨率"
         case .logical1x: return "标准 1x 尺寸"
         case let .fixedWidth(w): return "统一宽度 \(w)px"
+        case let .maxWidth(w): return "宽度上限 \(w)px（仅缩小不放大）"
+        }
+    }
+
+    /// Machine-readable representation for CLI / automation DTOs.
+    public var specIdentifier: String {
+        switch self {
+        case .original: return "original"
+        case .logical1x: return "logical1x"
+        case let .fixedWidth(w): return "fixedWidth(\(w))"
+        case let .maxWidth(w): return "maxWidth(\(w))"
+        }
+    }
+
+    /// Target output width in pixels when the mode specifies an explicit width or width cap.
+    public var targetWidthPx: Int? {
+        switch self {
+        case .original, .logical1x:
+            return nil
+        case let .fixedWidth(w), let .maxWidth(w):
+            return max(64, w)
         }
     }
 }
@@ -239,6 +262,70 @@ public struct StylePreset: Identifiable, Codable, Equatable, Hashable, Sendable 
         self.annotationDefaults = annotationDefaults
         self.exportSpec = exportSpec
         self.includeAppPopups = includeAppPopups
+    }
+
+    public static let wechatTutorialPresetID = UUID(uuidString: "11111111-1111-4111-8111-111111111105")!
+
+    /// Official aliases exposed to CLI / AI automation for unambiguous preset selection.
+    public static func aliases(for presetID: UUID) -> [String] {
+        switch presetID {
+        case wechatTutorialPresetID:
+            return ["公众号", "微信", "wechat", "weixin", "mp"]
+        default:
+            return []
+        }
+    }
+
+    private static let builtInAliasLookup: [(presetID: UUID, aliases: [String], fallbackNameTokens: [String])] = [
+        (
+            presetID: wechatTutorialPresetID,
+            aliases: ["wechat", "weixin", "mp", "wechat-mp", "wechat_mp", "gzh", "gongzhonghao", "公众号", "微信", "微信公众号"],
+            fallbackNameTokens: ["公众号", "微信"]
+        )
+    ]
+
+    /// Resolves a user/AI preset selector (UUID, exact name, built-in alias, or substring) against `presets`.
+    public static func match(query rawQuery: String, in presets: [StylePreset]) -> StylePreset? {
+        let key = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return nil }
+
+        // 1. Exact UUID match
+        if let uuid = UUID(uuidString: key),
+           let exactID = presets.first(where: { $0.id == uuid }) {
+            return exactID
+        }
+
+        // 2. Exact name match (case-insensitive)
+        if let exactName = presets.first(where: { $0.name.localizedCaseInsensitiveCompare(key) == .orderedSame }) {
+            return exactName
+        }
+
+        // 3. Exact built-in alias match (e.g. "公众号", "微信", "wechat", "weixin", "mp")
+        let normalizedKey = key.lowercased()
+        for entry in builtInAliasLookup where entry.aliases.contains(normalizedKey) {
+            if let official = presets.first(where: { $0.id == entry.presetID }) {
+                return official
+            }
+            if let fallback = presets.first(where: { preset in
+                entry.fallbackNameTokens.contains(where: { preset.name.localizedCaseInsensitiveContains($0) })
+            }) {
+                return fallback
+            }
+        }
+
+        // 4. Direct substring match on preset name
+        if let substring = presets.first(where: { $0.name.localizedCaseInsensitiveContains(key) }) {
+            return substring
+        }
+
+        // 5. Substring match against longer English alias phrases (e.g. "wechat-tutorial")
+        for entry in builtInAliasLookup where entry.aliases.contains(where: { $0.count >= 4 && normalizedKey.contains($0) }) {
+            if let official = presets.first(where: { $0.id == entry.presetID }) {
+                return official
+            }
+        }
+
+        return nil
     }
 
     public static let builtInPresets: [StylePreset] = [
@@ -322,6 +409,22 @@ public struct StylePreset: Identifiable, Codable, Equatable, Hashable, Sendable 
             cursorStyle: CursorStyle(isVisible: true, shape: .targetCircle),
             annotationDefaults: AnnotationDefaults(),
             exportSpec: ExportSpec(format: .png, scaleMode: .original, filenameTemplate: "fig-{nn}"),
+            includeAppPopups: false
+        ),
+        StylePreset(
+            id: wechatTutorialPresetID,
+            name: "微信公众号 4:3 · 1440×1080 · 1px 细框",
+            windowSize: .fixedSize(width: 1440, height: 1080),
+            frameStyle: FrameStyle(
+                borderWidthPx: 1,
+                borderColor: .cleanGrayBorder,
+                paddingPx: 0,
+                backgroundColor: .pureWhite,
+                cornerMode: .fillCornersOpaque
+            ),
+            cursorStyle: CursorStyle(isVisible: true, shape: .targetCircle),
+            annotationDefaults: AnnotationDefaults(),
+            exportSpec: ExportSpec(format: .png, scaleMode: .maxWidth(1440), filenameTemplate: "step-{nn}"),
             includeAppPopups: false
         )
     ]

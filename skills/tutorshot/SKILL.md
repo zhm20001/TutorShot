@@ -14,6 +14,26 @@ Locate `tutorshot-cli` in this order (set `CLI=...` for the rest of the run):
 2. `/Users/zhm20001/Virxact/教程老师/dist/TutorShot.app/Contents/MacOS/tutorshot-cli`
 3. Run `$CLI --help` whenever you need exact flag syntax or enum names.
 
+## WeChat Official Account Tutorial Standard (微信公众号教程标准工作流)
+
+When producing tutorial screenshots for **微信公众号 / WeChat Official Account articles**, always activate the official built-in WeChat preset first (`微信公众号 4:3 · 1440×1080 · 1px 细框`, lossless PNG, `maxWidth(1440)` downsample-only cap, `1px` gray border, `targetCircle` cursor):
+
+```bash
+$CLI select-project --name "<tutorial-title>"
+$CLI select-preset --preset "公众号"    # aliases: 微信 / wechat / weixin / mp
+$CLI resize --app "<App>"              # omits size flags -> applies preset 1440×1080 (4:3, auto-shrinks proportionally on smaller 2× screens)
+```
+
+- **1× non-Retina displays (e.g. `3440×1440`)**: keep the target window at `1440×1080` and zoom the app/browser content in with `Cmd +` to **`115% ~ 125%`** so text stays sharp and legible on mobile.
+- **2× Retina displays (e.g. 14" MacBook)**: `resize --app "<App>"` automatically shrinks `1440×1080` proportionally in `4:3` to fit the visible screen, and `maxWidth(1440)` downsamples full-window exports to `1440px` wide without upscaling smaller crops.
+- **Aspect-ratio guardrail (全篇画幅护栏)**: keep **every** exported image (full window, web page, zoomed detail, or composite) strictly within **`4:3 (1.33:1) ~ 2:1`** and **`1080px ~ 1440px`** wide (local crops minimum **`≥ 900px`** wide):
+  - **Never** export tall vertical slivers (`< 1:1`) — WeChat stretches them to 100% width so small menus take over the whole phone screen.
+  - **Never** export ultra-flat strips (`> 2.5:1`) — single-line bars become unreadable thin noodles on mobile.
+- **3 Framing Tiers (3 档画幅规范)**:
+  1. **全景整窗 / 网页首屏 (`4:3` ~ `16:10`, `1440×900~1080`)**: standard `1440×1080` window (`125%` page zoom for web pages); capture the key viewport instead of full-page mega-scrolls.
+  2. **局部特写 / 弹窗 / 菜单 (`4:3` ~ `2:1`, `≥ 900px` wide)**: **never crop a small popup/menu tightly by itself** — crop horizontally to include its trigger button and surrounding UI context, keep width `≥ 900px`, and highlight the popup/menu with a red box.
+  3. **多步拼图 / 界面对比 (`stitch`)**: omitting `--fixed-width` automatically inherits `1440px` from the active WeChat preset. Use `horizontal2` (`16:9 ~ 2:1`) for 2 local detail crops or `grid2x2` (`4:3`) for 4 micro-steps. **For comparing two full large interfaces, use `vertical2` (or two separate `4:3` images) instead of `horizontal2`** so mobile readers can still read UI text.
+
 ## Workflow
 
 Execute these steps in order. Do not skip verification gates.
@@ -21,13 +41,13 @@ Execute these steps in order. Do not skip verification gates.
 ### 1. Preflight & Project Setup
 1. Run `$CLI ping`. If `TutorShot.app` is not open, the CLI auto-launches it in the background so macOS Screen Recording and Accessibility permissions are inherited cleanly.
 2. Check `accessibilityGranted` and `screenRecordingGranted` in the JSON response. If either is `false`, stop and ask the user to grant the missing permission to `TutorShot.app` in System Settings before continuing.
-3. Run `$CLI select-project --name "<tutorial-title>"` and `$CLI presets` → `$CLI select-preset --preset "<match>"`.
+3. Run `$CLI select-project --name "<tutorial-title>"` and `$CLI presets` → `$CLI select-preset --preset "<match>"` (for WeChat articles, use `--preset "公众号"` or `--preset wechat`).
 
 *Done when*: `ping` succeeds with both permissions `true`, and the target tutorial project + preset are active.
 
 ### 2. Standardize Target Window Ratio
 1. Run `$CLI windows` to verify the exact `appName` and `windowID`.
-2. Run `$CLI resize --app "<App>" --ratio 4:3` (or the ratio requested by the user).
+2. Run `$CLI resize --app "<App>"` to apply the active preset's `windowSize` (e.g., `1440×1080` for the WeChat preset, automatically shrinking proportionally in `4:3` on smaller screens), or pass `--ratio 4:3` / `--width W --height H` to override explicitly.
 
 *Done when*: `resize` returns `ok: true` and `actualFrame` confirms the settled window dimensions.
 
@@ -50,14 +70,15 @@ Run `$CLI annotate --shot <shotID>` to apply callouts:
 
 ### 5. Stitch Related Multi-Step Sub-Flows
 When 2–6 consecutive shots illustrate one short interaction sequence (e.g., open menu → toggle switch → save), stitch them instead of stacking large standalone screenshots:
-- Run `$CLI stitch --shots <id1,id2,id3> --layout horizontal3 --captions "步骤1|步骤2|步骤3"` (use `grid2x2` for 4 equal steps, `heroLeft2Right` or `heroTop3Bottom` for overview + zoom-ins, `verticalAuto` for mobile-friendly tall flows).
+- Run `$CLI stitch --shots <id1,id2,id3> --layout horizontal3 --captions "步骤1|步骤2|步骤3"` (use `grid2x2` for 4 equal steps, `heroLeft2Right` or `heroTop3Bottom` for overview + zoom-ins, `vertical2` for comparing two full large windows, `verticalAuto` for mobile-friendly tall flows).
+- Omitting `--fixed-width` automatically inherits the active preset's target width (e.g. `1440` for the WeChat preset).
 - Keep `--alignment preserveUIScale` whenever sub-crops differ in width so UI font size stays visually consistent across tiles.
 
 *Done when*: each grouped sub-flow has a `compositeID`.
 
 ### 6. Export Manifest & Write Markdown Tutorial
 1. Run `$CLI export --out "<images-dir>"` (use `--no-composites` only if composites should be excluded).
-2. Visually inspect key exported files from `data.exported[].absolutePath` to confirm clean `1px/2px` borders, zero unwanted transparency, crisp alignment, and readable callouts.
+2. Visually inspect key exported files from `data.exported[].absolutePath` to confirm clean `1px/2px` borders, zero unwanted transparency, crisp alignment, readable callouts, and (for WeChat) `4:3 ~ 2:1` framing with `1080~1440px` width (`≥ 900px` for local crops).
 3. Write the Markdown tutorial referencing the exported images with relative paths, concise action-first step prose, and matching step numbers.
 4. Note to the user that all shots, vector boxes, cursors, and composites remain open and editable inside `TutorShot.app`, and restore the target window with `$CLI resize --app "<App>" --restore` if requested.
 

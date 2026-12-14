@@ -449,11 +449,12 @@ struct TutorShotCLI {
           select-project --name <title> [--no-create]
               Switch to (or create) a tutorial project.
 
-          select-preset --preset <name-or-uuid>
-              Switch the active style preset.
+          select-preset --preset <name-alias-or-uuid>
+              Switch the active style preset by name, alias (e.g. "公众号", "微信", "wechat", "weixin", "mp"), or UUID.
 
           resize [--app <name> | --window-id <id>] [--ratio 4:3 | --width W --height H | --restore]
               Resize target application window (or restore original frame).
+              Omitting --ratio/--width/--height applies the active preset's windowSize (e.g. 1440×1080, shrinking proportionally on smaller screens).
 
           inspect-ui [--app <name> | --window-id <id>] [--query <text>] [--max 200]
               Inspect visible AXUIElement controls inside target window; returns exact normalized [0,1] rects & centers.
@@ -476,8 +477,9 @@ struct TutorShotCLI {
                  [--alignment preserveUIScale|equalEdgeFit|uniformGridContain]
                  [--title <str>] [--captions "Step 1|Step 2|Step 3"]
                  [--arrows true|false] [--badge none|numberedCircle|stepPill]
-                 [--show-captions true|false] [--border-px N] [--cell-border-px N] [--fixed-width 1600]
+                 [--show-captions true|false] [--border-px N] [--cell-border-px N] [--fixed-width 1440]
               Create a non-destructive multi-shot composite strip/grid.
+              Omitting --fixed-width inherits the active preset's target width (e.g. 1440px) when configured.
 
           export --out <dir> [--shot <uuid> | --composite <uuid>] [--no-composites]
               Render & export final images and return a JSON manifest for Markdown authoring.

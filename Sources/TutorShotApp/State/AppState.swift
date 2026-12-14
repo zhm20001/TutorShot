@@ -555,7 +555,7 @@ public final class AppState {
         uncroppedRawPreview = nil
         activeTool = .select
         selectedCompositeID = id
-        if let comp = selectedComposite, case let .fixedWidth(w) = comp.style.exportSpec.scaleMode {
+        if let comp = selectedComposite, let w = comp.style.exportSpec.scaleMode.targetWidthPx {
             compositeExportWidthDraft = w
         }
         rebuildSelectedCompositePreview()
@@ -784,9 +784,14 @@ public final class AppState {
         let chosenLayout = layout ?? CompositeLayoutKind.recommended(for: validTiles.count)
         let comboIndex = projects[projIdx].composites.count + 1
         var style = CompositeStyle(layout: chosenLayout)
-        // Inherit active preset outer border style nicely
+        // Inherit active preset outer border style & target output width cleanly
         style.outerBorderWidthPx = activePreset.frameStyle.borderWidthPx
         style.outerBorderColor = activePreset.frameStyle.borderColor
+        style.exportSpec.format = activePreset.exportSpec.format
+        style.exportSpec.jpegQuality = activePreset.exportSpec.jpegQuality
+        if let targetWidth = activePreset.exportSpec.scaleMode.targetWidthPx {
+            style.exportSpec.scaleMode = .fixedWidth(targetWidth)
+        }
 
         let composite = CompositeShot(
             title: String(format: "步骤拼图 %02d（%d图）", comboIndex, validTiles.count),

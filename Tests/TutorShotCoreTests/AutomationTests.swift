@@ -91,6 +91,29 @@ enum AutomationTests {
             try expect(AutomationConfig.parseRatioSpec("invalid") == nil, "invalid should return nil")
         }
 
+        runner.run("StylePreset.match resolves WeChat preset by Chinese name, English aliases, and UUID") {
+            let presets = StylePreset.builtInPresets
+            let expectedID = StylePreset.wechatTutorialPresetID
+
+            for selector in ["公众号", "微信", "微信公众号", "wechat", "WeChat", "weixin", "mp", "MP", expectedID.uuidString, "微信公众号 4:3 · 1440×1080 · 1px 细框"] {
+                let matched = StylePreset.match(query: selector, in: presets)
+                try expect(matched?.id == expectedID, "selector '\(selector)' failed to match WeChat preset")
+            }
+
+            let wideMatch = StylePreset.match(query: "16:9", in: presets)
+            try expect(wideMatch?.name.contains("16:9") == true, "16:9 substring match failed")
+            try expect(StylePreset.match(query: "nonexistent-preset-xyz", in: presets) == nil, "unknown selector should return nil")
+
+            let wechatPreset = presets.first(where: { $0.id == expectedID })!
+            let dto = PresetSummaryDTO(from: wechatPreset)
+            try expect(dto.windowSize == "1440×1080", "unexpected DTO windowSize: \(dto.windowSize)")
+            try expect(dto.exportFormat == "png", "unexpected DTO exportFormat: \(dto.exportFormat)")
+            try expect(dto.exportScaleMode == "maxWidth(1440)", "unexpected DTO exportScaleMode: \(dto.exportScaleMode)")
+            try expect(dto.borderWidthPx == 1, "unexpected DTO borderWidthPx: \(dto.borderWidthPx)")
+            try expect(dto.cursorVisible && dto.cursorShape == "targetCircle", "unexpected DTO cursor spec")
+            try expect(dto.aliases?.contains("wechat") == true && dto.aliases?.contains("公众号") == true, "DTO missing aliases")
+        }
+
         runner.run("UnixSocketServer and UnixSocketClient exchange AutomationRequest/Response cleanly") {
             let shortID = String(UUID().uuidString.prefix(8))
             let sockPath = "/tmp/ts-test-\(shortID).sock"

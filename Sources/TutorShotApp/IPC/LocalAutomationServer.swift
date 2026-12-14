@@ -129,15 +129,12 @@ public final class LocalAutomationServer {
 
     private func handleSelectPreset(_ req: AutomationRequest) -> AutomationResponse {
         guard let key = req.presetNameOrID?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else {
-            return .failure("请提供预设名称或 UUID。")
+            return .failure("请提供预设名称、别名（如 公众号 / wechat）或 UUID。")
         }
-        if let uuid = UUID(uuidString: key), state.presets.contains(where: { $0.id == uuid }) {
-            state.selectPreset(uuid)
-        } else if let match = state.presets.first(where: { $0.name.localizedCaseInsensitiveContains(key) }) {
-            state.selectPreset(match.id)
-        } else {
+        guard let matched = StylePreset.match(query: key, in: state.presets) else {
             return .failure("未找到匹配的风格预设：\(key)")
         }
+        state.selectPreset(matched.id)
         var payload = AutomationPayload()
         payload.presets = [PresetSummaryDTO(from: state.activePreset)]
         payload.message = "已切换预设为「\(state.activePreset.name)」"

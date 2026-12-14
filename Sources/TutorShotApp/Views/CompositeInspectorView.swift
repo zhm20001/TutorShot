@@ -421,6 +421,7 @@ public struct CompositeInspectorView: View {
                     case .original: return 0
                     case .logical1x: return 1
                     case .fixedWidth: return 2
+                    case .maxWidth: return 3
                     }
                 },
                 set: { tag in
@@ -428,14 +429,16 @@ public struct CompositeInspectorView: View {
                         switch tag {
                         case 0: $0.style.exportSpec.scaleMode = .original
                         case 1: $0.style.exportSpec.scaleMode = .logical1x
-                        default: $0.style.exportSpec.scaleMode = .fixedWidth(max(320, state.compositeExportWidthDraft))
+                        case 2: $0.style.exportSpec.scaleMode = .fixedWidth(max(320, state.compositeExportWidthDraft))
+                        default: $0.style.exportSpec.scaleMode = .maxWidth(max(320, state.compositeExportWidthDraft))
                         }
                     }
                 }
             )) {
-                Text("原图 Retina").tag(0)
-                Text("标准 1x").tag(1)
-                Text("统一总宽").tag(2)
+                Text("原图").tag(0)
+                Text("1x").tag(1)
+                Text("定宽").tag(2)
+                Text("限宽").tag(3)
             }
             .pickerStyle(.segmented)
             .controlSize(.small)
@@ -445,7 +448,7 @@ public struct CompositeInspectorView: View {
                     Text("输出总宽 (px)")
                         .font(.system(size: 11))
                     Spacer()
-                    TextField("1600", value: $state.compositeExportWidthDraft, format: .number)
+                    TextField("1440", value: $state.compositeExportWidthDraft, format: .number)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 72)
                         .controlSize(.small)
@@ -461,6 +464,33 @@ public struct CompositeInspectorView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                }
+            } else if case .maxWidth = spec.scaleMode {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("最大总宽 (px)")
+                            .font(.system(size: 11))
+                        Spacer()
+                        TextField("1440", value: $state.compositeExportWidthDraft, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 72)
+                            .controlSize(.small)
+                            .onSubmit {
+                                state.mutateSelectedComposite {
+                                    $0.style.exportSpec.scaleMode = .maxWidth(max(320, state.compositeExportWidthDraft))
+                                }
+                            }
+                        Button("应用") {
+                            state.mutateSelectedComposite {
+                                $0.style.exportSpec.scaleMode = .maxWidth(max(320, state.compositeExportWidthDraft))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    Text("超过上限时等比缩小，小图保持原像素不放大")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
                 }
             }
 

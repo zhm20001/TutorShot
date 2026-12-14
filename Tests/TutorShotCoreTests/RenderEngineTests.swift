@@ -116,6 +116,56 @@ enum RenderEngineTests {
             try expect(rendered.image.height == 227, "expected 227, got \(rendered.image.height)")
         }
 
+        runner.run("RenderEngine maxWidth(1440) downsamples Retina shots but never upscales smaller crops") {
+            let wechatPreset = StylePreset.builtInPresets.first(where: { $0.id == StylePreset.wechatTutorialPresetID })!
+            try expect(wechatPreset.exportSpec.scaleMode == .maxWidth(1440), "WeChat preset should use maxWidth(1440)")
+            try expect(wechatPreset.exportSpec.format == .png, "WeChat preset should export PNG")
+            try expect(wechatPreset.frameStyle.borderWidthPx == 1, "WeChat preset should have 1px border")
+
+            let engine = RenderEngine()
+
+            // Case 1: 2x Retina full window (2400x1800) -> downsamples to 1440x1080 (+2px border = 1442x1082)
+            let retinaRaw = makeSolidImage(width: 2400, height: 1800, color: .pureWhite)
+            let retinaShot = Shot(
+                title: "RetinaFull",
+                sourceAppName: "Orca",
+                rawPixelWidth: 2400,
+                rawPixelHeight: 1800,
+                backingScale: 2.0,
+                presetID: wechatPreset.id
+            )
+            let retinaRendered = try engine.render(rawImage: retinaRaw, shot: retinaShot, preset: wechatPreset)
+            try expect(retinaRendered.contentSize.width == 1440 && retinaRendered.contentSize.height == 1080, "expected content 1440x1080, got \(retinaRendered.contentSize)")
+            try expect(retinaRendered.image.width == 1442 && retinaRendered.image.height == 1082, "expected 1442x1082, got \(retinaRendered.image.width)x\(retinaRendered.image.height)")
+
+            // Case 2: 1x full window (1440x1080) -> stays native 1440x1080 (+2px border = 1442x1082)
+            let nativeRaw = makeSolidImage(width: 1440, height: 1080, color: .pureWhite)
+            let nativeShot = Shot(
+                title: "NativeFull",
+                sourceAppName: "Orca",
+                rawPixelWidth: 1440,
+                rawPixelHeight: 1080,
+                backingScale: 1.0,
+                presetID: wechatPreset.id
+            )
+            let nativeRendered = try engine.render(rawImage: nativeRaw, shot: nativeShot, preset: wechatPreset)
+            try expect(nativeRendered.contentSize.width == 1440 && nativeRendered.contentSize.height == 1080, "expected native 1440x1080, got \(nativeRendered.contentSize)")
+
+            // Case 3: 1x cropped detail (960x600 <= 1440) -> never upscaled, stays 960x600 (+2px border = 962x602)
+            let smallCropShot = Shot(
+                title: "SmallCrop",
+                sourceAppName: "Orca",
+                rawPixelWidth: 1440,
+                rawPixelHeight: 1080,
+                backingScale: 1.0,
+                cropRect: NormalizedRect(x: 0, y: 0, width: 960.0 / 1440.0, height: 600.0 / 1080.0),
+                presetID: wechatPreset.id
+            )
+            let smallRendered = try engine.render(rawImage: nativeRaw, shot: smallCropShot, preset: wechatPreset)
+            try expect(smallRendered.contentSize.width == 960 && smallRendered.contentSize.height == 600, "small crop must not upscale, got \(smallRendered.contentSize)")
+            try expect(smallRendered.image.width == 962 && smallRendered.image.height == 602, "expected 962x602, got \(smallRendered.image.width)x\(smallRendered.image.height)")
+        }
+
         runner.run("RenderEngine applies privacy blur redaction and vector annotations without crashing") {
             let raw = makeCheckerboardImage(width: 240, height: 180)
             let preset = StylePreset.builtInPresets[0]

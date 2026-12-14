@@ -611,6 +611,7 @@ public struct InspectorPanelView: View {
                     case .original: return 0
                     case .logical1x: return 1
                     case .fixedWidth: return 2
+                    case .maxWidth: return 3
                     }
                 },
                 set: { tag in
@@ -618,14 +619,16 @@ public struct InspectorPanelView: View {
                         switch tag {
                         case 0: $0.exportSpec.scaleMode = .original
                         case 1: $0.exportSpec.scaleMode = .logical1x
-                        default: $0.exportSpec.scaleMode = .fixedWidth(max(320, state.customExportWidthDraft))
+                        case 2: $0.exportSpec.scaleMode = .fixedWidth(max(320, state.customExportWidthDraft))
+                        default: $0.exportSpec.scaleMode = .maxWidth(max(320, state.customExportWidthDraft))
                         }
                     }
                 }
             )) {
-                Text("原图 Retina").tag(0)
-                Text("标准 1x").tag(1)
-                Text("统一宽度").tag(2)
+                Text("原图").tag(0)
+                Text("1x").tag(1)
+                Text("定宽").tag(2)
+                Text("限宽").tag(3)
             }
             .font(.system(size: 11))
             .pickerStyle(.segmented)
@@ -648,6 +651,29 @@ public struct InspectorPanelView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                }
+            } else if case .maxWidth = spec.scaleMode {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("宽度上限 (px)")
+                            .font(.system(size: 11))
+                        Spacer()
+                        TextField("1440", value: $state.customExportWidthDraft, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 72)
+                            .controlSize(.small)
+                            .onSubmit {
+                                state.mutateActivePreset { $0.exportSpec.scaleMode = .maxWidth(max(320, state.customExportWidthDraft)) }
+                            }
+                        Button("应用") {
+                            state.mutateActivePreset { $0.exportSpec.scaleMode = .maxWidth(max(320, state.customExportWidthDraft)) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    Text("超过上限时等比缩小，小图保持原像素不放大")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -710,7 +736,7 @@ public struct InspectorPanelView: View {
         case .keepCurrent:
             break
         }
-        if case let .fixedWidth(w) = state.activePreset.exportSpec.scaleMode {
+        if let w = state.activePreset.exportSpec.scaleMode.targetWidthPx {
             state.customExportWidthDraft = w
         }
     }

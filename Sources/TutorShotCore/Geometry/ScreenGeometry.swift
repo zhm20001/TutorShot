@@ -66,8 +66,10 @@ public enum ScreenGeometry {
             let ratio = CGFloat(targetW / targetH)
             var width = CGFloat(targetW)
             var height = CGFloat(targetH)
-            if width > usable.width || height > usable.height {
-                let fitted = fitAspect(ratio: ratio, inside: usable.size)
+            let maxW = floor(usable.width)
+            let maxH = floor(usable.height)
+            if width > maxW || height > maxH {
+                let fitted = fitAspect(ratio: ratio, inside: CGSize(width: maxW, height: maxH))
                 width = fitted.width
                 height = fitted.height
             }
@@ -97,15 +99,18 @@ public enum ScreenGeometry {
 
     public static func fitAspect(ratio: CGFloat, inside bounds: CGSize) -> CGSize {
         guard ratio > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
-        let boundsRatio = bounds.width / bounds.height
+        let maxW = floor(bounds.width)
+        let maxH = floor(bounds.height)
+        guard maxW > 0, maxH > 0 else { return bounds }
+        let boundsRatio = maxW / maxH
         if boundsRatio >= ratio {
-            let h = floor(bounds.height)
-            let w = (h * ratio).rounded()
-            return CGSize(width: min(w, bounds.width), height: h)
+            let h = maxH
+            let w = min(maxW, (h * ratio).rounded())
+            return CGSize(width: w, height: h)
         } else {
-            let w = floor(bounds.width)
-            let h = (w / ratio).rounded()
-            return CGSize(width: w, height: min(h, bounds.height))
+            let w = maxW
+            let h = min(maxH, (w / ratio).rounded())
+            return CGSize(width: w, height: h)
         }
     }
 
@@ -187,6 +192,15 @@ public enum ScreenGeometry {
             let ratio = clampedW / baseW
             let h = max(1, (baseH * ratio).rounded())
             return CGSize(width: clampedW, height: h)
+        case let .maxWidth(limitWidth):
+            let clampedLimit = CGFloat(max(64, limitWidth))
+            if baseW > clampedLimit {
+                let ratio = clampedLimit / baseW
+                let h = max(1, (baseH * ratio).rounded())
+                return CGSize(width: clampedLimit, height: h)
+            } else {
+                return CGSize(width: baseW.rounded(), height: baseH.rounded())
+            }
         }
     }
 

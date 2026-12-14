@@ -85,8 +85,21 @@ public final class WorkspaceStore: Sendable {
             return defaults
         }
         let data = try Data(contentsOf: presetsURL)
-        let presets = try Self.makeDecoder().decode([StylePreset].self, from: data)
-        return presets.isEmpty ? StylePreset.builtInPresets : presets
+        var presets = try Self.makeDecoder().decode([StylePreset].self, from: data)
+        if presets.isEmpty {
+            let defaults = StylePreset.builtInPresets
+            try savePresets(defaults)
+            return defaults
+        }
+
+        // Incrementally append newly added built-in presets by fixed UUID without overwriting user edits.
+        let existingIDs = Set(presets.map(\.id))
+        let missingBuiltIns = StylePreset.builtInPresets.filter { !existingIDs.contains($0.id) }
+        if !missingBuiltIns.isEmpty {
+            presets.append(contentsOf: missingBuiltIns)
+            try savePresets(presets)
+        }
+        return presets
     }
 
     public func savePresets(_ presets: [StylePreset]) throws {

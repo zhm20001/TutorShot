@@ -89,6 +89,58 @@ struct CoreTestMain {
             try expect(abs((solved.width / solved.height) - (4.0 / 3.0)) < 0.01, "ratio not preserved")
         }
 
+        runner.run("fixedSize(1440, 1080) preserves exact 4:3 on small 2x Retina screens and stays exact on large screens") {
+            // 14-inch MacBook Pro visibleFrame (~1512x870) cannot fit 1080pt height -> must shrink proportionally in 4:3
+            let macbookVisible = CGRect(x: 0, y: 38, width: 1512, height: 870)
+            let current = CGRect(x: 80, y: 80, width: 1300, height: 800)
+            let shrunk = ScreenGeometry.solveTargetWindowFrame(
+                currentFrame: current,
+                visibleFrame: macbookVisible,
+                spec: .fixedSize(width: 1440, height: 1080)
+            )
+            let shrunkRatio = shrunk.width / shrunk.height
+            try expect(abs(shrunkRatio - (4.0 / 3.0)) < 0.01, "small screen fixedSize ratio distorted: \(shrunk.width)x\(shrunk.height) (ratio \(shrunkRatio))")
+            try expect(shrunk.height <= macbookVisible.height - 24, "height \(shrunk.height) exceeded usable height")
+            try expect(shrunk.width <= macbookVisible.width - 24, "width \(shrunk.width) exceeded usable width")
+            try expect(shrunk.minX >= macbookVisible.minX && shrunk.maxX <= macbookVisible.maxX, "x out of bounds")
+            try expect(shrunk.minY >= macbookVisible.minY && shrunk.maxY <= macbookVisible.maxY, "y out of bounds")
+
+            // Also verify when mini capture panel reserves 316pt on the right of a 14" screen
+            let shrunkWithMini = ScreenGeometry.solveTargetWindowFrame(
+                currentFrame: current,
+                visibleFrame: macbookVisible,
+                spec: .fixedSize(width: 1440, height: 1080),
+                reserveRightWidth: 316
+            )
+            let miniRatio = shrunkWithMini.width / shrunkWithMini.height
+            try expect(abs(miniRatio - (4.0 / 3.0)) < 0.01, "small screen + mini panel ratio distorted: \(shrunkWithMini.width)x\(shrunkWithMini.height)")
+            try expect(shrunkWithMini.maxX <= macbookVisible.maxX - 316, "overlapped mini panel")
+
+            // 1x 3440x1440 ultrawide visibleFrame fits 1440x1080 exactly
+            let ultrawideVisible = CGRect(x: 0, y: 25, width: 3440, height: 1350)
+            let exact = ScreenGeometry.solveTargetWindowFrame(
+                currentFrame: current,
+                visibleFrame: ultrawideVisible,
+                spec: .fixedSize(width: 1440, height: 1080)
+            )
+            try expect(exact.width == 1440 && exact.height == 1080, "expected exact 1440x1080, got \(exact.width)x\(exact.height)")
+        }
+
+        runner.run("ExportScaleMode Codable stays backward-compatible with legacy JSON and round-trips maxWidth") {
+            let dec = JSONDecoder()
+            let orig = try dec.decode(ExportScaleMode.self, from: Data(#"{"original":{}}"#.utf8))
+            let log1x = try dec.decode(ExportScaleMode.self, from: Data(#"{"logical1x":{}}"#.utf8))
+            let fixed = try dec.decode(ExportScaleMode.self, from: Data(#"{"fixedWidth":{"_0":1600}}"#.utf8))
+            try expect(orig == .original, "legacy original decode failed")
+            try expect(log1x == .logical1x, "legacy logical1x decode failed")
+            try expect(fixed == .fixedWidth(1600), "legacy fixedWidth decode failed")
+
+            let encoded = try JSONEncoder().encode(ExportScaleMode.maxWidth(1440))
+            let decodedMax = try dec.decode(ExportScaleMode.self, from: encoded)
+            try expect(decodedMax == .maxWidth(1440), "maxWidth round-trip failed")
+            try expect(decodedMax.targetWidthPx == 1440, "targetWidthPx mismatch")
+        }
+
         runner.run("AppKit <-> Quartz coordinate conversion round-trips cleanly") {
             let primaryH: CGFloat = 982
             let quartz = CGRect(x: 120, y: 60, width: 800, height: 600)
@@ -157,7 +209,8 @@ struct CoreTestMain {
 
             let store = WorkspaceStore(baseDirectory: tempDir)
             let presets = try store.loadPresets()
-            try expect(presets.count >= 4, "expected >=4 built-in presets")
+            try expect(presets.count >= 5, "expected >=5 built-in presets, got \(presets.count)")
+            try expect(presets.contains(where: { $0.id == StylePreset.wechatTutorialPresetID }), "missing official WeChat preset")
 
             var projects = try store.loadProjects(defaultPresetID: presets[0].id)
             try expect(projects.count == 1, "expected 1 initial project")
@@ -194,6 +247,31 @@ struct CoreTestMain {
 
             let loadedImage = try store.loadRawImage(projectID: projects[0].id, shotID: shot.id)
             try expect(loadedImage.width == 40 && loadedImage.height == 30, "loaded raw dimensions mismatch")
+        }
+
+        runner.run("WorkspaceStore.loadPresets incrementally merges new built-in presets without overwriting user edits") {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("TutorShotPresetMerge-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let store = WorkspaceStore(baseDirectory: tempDir)
+            // Simulate an older installation that only had the first 4 built-in presets (with user edit) + 1 custom preset
+            var legacyBuiltIns = StylePreset.builtInPresets.filter { $0.id != StylePreset.wechatTutorialPresetID }
+            legacyBuiltIns[0].name = "我的自定义修改预设"
+            legacyBuiltIns[0].frameStyle.borderWidthPx = 4
+            let customPreset = StylePreset(name: "用户自建预设", windowSize: .aspectRatio(widthRatio: 1, heightRatio: 1))
+            try store.savePresets(legacyBuiltIns + [customPreset])
+
+            let merged = try store.loadPresets()
+            try expect(merged.count == legacyBuiltIns.count + 2, "expected legacy + custom + new built-in, got \(merged.count)")
+            try expect(merged[0].name == "我的自定义修改预设", "user edit to existing built-in preset was overwritten")
+            try expect(merged[0].frameStyle.borderWidthPx == 4, "user border edit was overwritten")
+            try expect(merged.contains(where: { $0.id == customPreset.id }), "custom user preset lost")
+            try expect(merged.contains(where: { $0.id == StylePreset.wechatTutorialPresetID }), "new WeChat built-in preset was not merged")
+
+            // Reloading again should remain idempotent (no duplicates)
+            let reloaded = try store.loadPresets()
+            try expect(reloaded.count == merged.count, "second loadPresets should not duplicate presets")
         }
 
         runner.run("Export filename formatter expands tokens and sanitizes invalid characters") {

@@ -132,6 +132,10 @@ public struct PresetSummaryDTO: Codable, Equatable, Sendable {
     public let borderWidthPx: Int
     public let cursorVisible: Bool
     public let cursorShape: String
+    public let exportFormat: String
+    public let exportScaleMode: String
+    public let exportScaleDescription: String
+    public let aliases: [String]?
 
     public init(from preset: StylePreset) {
         self.id = preset.id
@@ -140,6 +144,11 @@ public struct PresetSummaryDTO: Codable, Equatable, Sendable {
         self.borderWidthPx = preset.frameStyle.borderWidthPx
         self.cursorVisible = preset.cursorStyle.isVisible
         self.cursorShape = preset.cursorStyle.shape.rawValue
+        self.exportFormat = preset.exportSpec.format.rawValue
+        self.exportScaleMode = preset.exportSpec.scaleMode.specIdentifier
+        self.exportScaleDescription = preset.exportSpec.scaleMode.displayName
+        let presetAliases = StylePreset.aliases(for: preset.id)
+        self.aliases = presetAliases.isEmpty ? nil : presetAliases
     }
 }
 
@@ -176,6 +185,7 @@ public struct CompositeSummaryDTO: Codable, Equatable, Sendable {
     public let tileCount: Int
     public let tileShotIDs: [UUID]
     public let captions: [String]
+    public let exportScaleMode: String
 
     public init(from comp: CompositeShot) {
         self.id = comp.id
@@ -184,6 +194,7 @@ public struct CompositeSummaryDTO: Codable, Equatable, Sendable {
         self.tileCount = comp.tiles.count
         self.tileShotIDs = comp.tiles.map(\.shotID)
         self.captions = comp.tiles.map(\.caption)
+        self.exportScaleMode = comp.style.exportSpec.scaleMode.specIdentifier
     }
 }
 
