@@ -807,15 +807,7 @@ public final class AppState {
 
         let chosenLayout = layout ?? CompositeLayoutKind.recommended(for: validTiles.count)
         let comboIndex = projects[projIdx].composites.count + 1
-        var style = CompositeStyle(layout: chosenLayout)
-        // Inherit active preset outer border style & target output width cleanly
-        style.outerBorderWidthPx = activePreset.frameStyle.borderWidthPx
-        style.outerBorderColor = activePreset.frameStyle.borderColor
-        style.exportSpec.format = activePreset.exportSpec.format
-        style.exportSpec.jpegQuality = activePreset.exportSpec.jpegQuality
-        if let targetWidth = activePreset.exportSpec.scaleMode.targetWidthPx {
-            style.exportSpec.scaleMode = .fixedWidth(targetWidth)
-        }
+        let style = AutomationOperations.makeCompositeStyle(layout: chosenLayout, inheriting: activePreset)
 
         let composite = CompositeShot(
             title: String(format: "步骤拼图 %02d（%d图）", comboIndex, validTiles.count),

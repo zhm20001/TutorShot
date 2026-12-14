@@ -22,7 +22,7 @@ public enum UnixSocketError: Error, LocalizedError {
         case let .listenFailed(code):
             return "监听本机 IPC Socket 失败（errno \(code)）。"
         case let .connectFailed(path, code):
-            return "无法连接到 TutorShot.app（\(path), errno \(code)）。请先启动 TutorShot.app 或传入 --launch 自动启动。"
+            return "无法连接到 TutorShot.app（\(path), errno \(code)）。请先启动 TutorShot.app，或去掉 --via-app 使用默认无头直连模式。"
         case let .writeFailed(code):
             return "写入 IPC 数据失败（errno \(code)）。"
         case .readFailed:

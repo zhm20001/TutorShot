@@ -94,7 +94,7 @@ public struct PermissionBannerView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "lock.shield.fill")
                         .foregroundStyle(.orange)
-                    Text(compact ? "需授予系统权限" : "首次使用需在系统设置中开启以下权限，才能调比例并无阴影抓图：")
+                    Text(compact ? "需授予抓图权限" : "仅软件内调窗与抓图需开启权限（离线编辑、标注与导出可直接使用，按 ⌘R 可同步 CLI 截图）：")
                         .font(.system(size: 11, weight: .semibold))
                     Spacer()
                     Button("刷新") { onRefresh() }

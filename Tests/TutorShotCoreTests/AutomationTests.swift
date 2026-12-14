@@ -453,6 +453,12 @@ enum AutomationTests {
             let status = (httpResp as? HTTPURLResponse)?.statusCode ?? 0
             try expect(status == 200, "loopback GET /api/health failed with status \(status)")
             try expect(String(data: healthData, encoding: .utf8)?.contains("web-editor") == true, "unexpected health payload")
+
+            var headReq = URLRequest(url: healthURL)
+            headReq.httpMethod = "HEAD"
+            let (headData, headResp) = try await URLSession.shared.data(for: headReq)
+            try expect((headResp as? HTTPURLResponse)?.statusCode == 200, "HEAD /api/health should return 200")
+            try expect(headData.isEmpty, "HEAD response body should be empty")
         }
     }
 }

@@ -75,7 +75,7 @@ public final class LocalAutomationServer {
         let hint: String? = perms.allGranted ? nil : "IPC 模式下请在「系统设置 → 隐私与安全性」中为 TutorShot.app 授权，或直接使用默认无头 CLI 模式（去掉 --via-app / --socket，权限将归属当前宿主终端/Orca）。"
         var payload = AutomationPayload()
         payload.ping = PingResultDTO(
-            version: "1.2.0",
+            version: AutomationConfig.version,
             mode: "ipc",
             socketPath: socketPath,
             activeProjectID: state.activeProjectID,
@@ -239,114 +239,13 @@ public final class LocalAutomationServer {
         }
 
         state.selectShot(targetShotID)
-        guard let beforeShot = state.selectedShot else {
+        guard state.selectedShot != nil else {
             return .failure("无法选中目标截图。")
         }
         let shotPreset = state.selectedShotPreset
-        let logicalW = Double(beforeShot.rawPixelWidth) / max(1.0, beforeShot.backingScale)
-        let logicalH = Double(beforeShot.rawPixelHeight) / max(1.0, beforeShot.backingScale)
 
         state.mutateSelectedShot(recordUndo: true) { shot in
-            if let title = req.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-                shot.title = title
-            }
-            if req.clearCrop == true {
-                shot.cropRect = nil
-            } else if let crop = req.cropRect {
-                shot.cropRect = crop.clampedToUnit
-            }
-
-            // Per-shot FrameStyle overrides
-            if req.borderWidthPx != nil || req.borderColor != nil || req.paddingPx != nil {
-                var override = shot.styleOverride ?? ShotStyleOverride()
-                var frame = override.frameStyle ?? shot.effectiveFrameStyle(using: shotPreset)
-                if let bw = req.borderWidthPx { frame.borderWidthPx = max(0, min(64, bw)) }
-                if let bc = req.borderColor { frame.borderColor = ColorRGBA(hex: bc) }
-                if let pad = req.paddingPx { frame.paddingPx = max(0, min(128, pad)) }
-                override.frameStyle = frame
-                shot.styleOverride = override
-            }
-
-            // Per-shot CursorStyle overrides & position
-            if req.cursorVisible != nil || req.cursorShape != nil {
-                var override = shot.styleOverride ?? ShotStyleOverride()
-                var cursor = override.cursorStyle ?? shot.effectiveCursorStyle(using: shotPreset)
-                if let vis = req.cursorVisible { cursor.isVisible = vis }
-                if let shape = req.cursorShape { cursor.shape = shape }
-                override.cursorStyle = cursor
-                shot.styleOverride = override
-            }
-            if let pos = req.cursorPosition {
-                if var c = shot.capturedCursor {
-                    c.currentPosition = pos.clampedToUnit
-                    shot.capturedCursor = c
-                } else {
-                    shot.capturedCursor = CapturedCursor(originalPosition: pos.clampedToUnit)
-                }
-            }
-
-            if req.replaceAnnotations == true {
-                shot.annotations.removeAll()
-            }
-
-            if let ops = req.annotations {
-                let defaults = shotPreset.annotationDefaults
-                var nextBadge = shot.nextStepNumber
-                for op in ops {
-                    let color = op.color.map { ColorRGBA(hex: $0) } ?? defaults.strokeColor
-                    let lw = op.lineWidth ?? defaults.strokeWidth
-                    switch op.kind {
-                    case .rectangle:
-                        guard var rect = op.rect else { continue }
-                        if let pad = op.paddingPt, pad > 0 {
-                            rect = UIInspector.expandNormalizedRect(rect, paddingPt: pad, windowLogicalWidth: logicalW, windowLogicalHeight: logicalH)
-                        }
-                        shot.annotations.append(
-                            AnnotationItem(
-                                kind: .rectangle,
-                                rect: rect.standardized.clampedToUnit,
-                                color: color,
-                                lineWidth: lw,
-                                cornerRadius: op.cornerRadius ?? defaults.rectangleCornerRadius
-                            )
-                        )
-                    case .ellipse:
-                        guard var rect = op.rect else { continue }
-                        if let pad = op.paddingPt, pad > 0 {
-                            rect = UIInspector.expandNormalizedRect(rect, paddingPt: pad, windowLogicalWidth: logicalW, windowLogicalHeight: logicalH)
-                        }
-                        shot.annotations.append(
-                            AnnotationItem(
-                                kind: .ellipse,
-                                rect: rect.standardized.clampedToUnit,
-                                color: color,
-                                lineWidth: lw,
-                                cornerRadius: 0
-                            )
-                        )
-                    case .arrow:
-                        guard let start = op.start, let end = op.end else { continue }
-                        var item = AnnotationItem.arrow(start: start.clampedToUnit, end: end.clampedToUnit, defaults: defaults)
-                        item.color = color
-                        item.lineWidth = lw
-                        shot.annotations.append(item)
-                    case .stepBadge:
-                        guard let pt = op.point ?? op.rect?.center else { continue }
-                        let num = op.stepNumber ?? nextBadge
-                        nextBadge = max(nextBadge + 1, num + 1)
-                        var item = AnnotationItem.stepBadge(at: pt.clampedToUnit, number: num, defaults: defaults)
-                        item.color = op.color.map { ColorRGBA(hex: $0) } ?? defaults.badgeFillColor
-                        item.badgeSize = op.badgeSize ?? defaults.badgeSize
-                        shot.annotations.append(item)
-                    case .blur:
-                        guard let rect = op.rect else { continue }
-                        var item = AnnotationItem.blur(rect: rect.standardized.clampedToUnit, defaults: defaults)
-                        item.blurKind = op.blurKind ?? defaults.blurKind
-                        item.blurIntensity = op.blurIntensity ?? defaults.blurIntensity
-                        shot.annotations.append(item)
-                    }
-                }
-            }
+            AutomationOperations.applyAnnotations(from: req, to: &shot, preset: shotPreset)
         }
 
         guard let updatedShot = state.selectedShot else {
@@ -379,35 +278,7 @@ public final class LocalAutomationServer {
         }
 
         state.mutateSelectedComposite { comp in
-            if let title = req.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-                comp.title = title
-            }
-            if let alignment = req.alignmentMode {
-                comp.style.alignmentMode = alignment
-            }
-            if let arrows = req.showFlowArrows {
-                comp.style.showFlowArrows = arrows
-            }
-            if let badge = req.badgeStyle {
-                comp.style.badgeStyle = badge
-            }
-            if let captions = req.captions {
-                for (i, cap) in captions.enumerated() where i < comp.tiles.count {
-                    comp.tiles[i].caption = cap
-                }
-                comp.style.showCaptions = req.showCaptions ?? true
-            } else if let showCap = req.showCaptions {
-                comp.style.showCaptions = showCap
-            }
-            if let obw = req.outerBorderWidthPx {
-                comp.style.outerBorderWidthPx = max(0, min(64, obw))
-            }
-            if let cbw = req.cellBorderWidthPx {
-                comp.style.cellBorderWidthPx = max(0, min(16, cbw))
-            }
-            if let fw = req.fixedWidth, fw >= 320 {
-                comp.style.exportSpec.scaleMode = .fixedWidth(fw)
-            }
+            AutomationOperations.applyStitchOptions(from: req, to: &comp)
         }
 
         guard let comp = state.selectedComposite else {
@@ -426,95 +297,20 @@ public final class LocalAutomationServer {
             return .failure("请提供 --out 导出目录路径。")
         }
 
-        let dirURL = URL(fileURLWithPath: (outDirPath as NSString).expandingTildeInPath, isDirectory: true)
-        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-
-        var exported: [ExportedArtifactDTO] = []
-
-        if let singleShotID = req.shotID {
-            guard let idx = project.shots.firstIndex(where: { $0.id == singleShotID }),
-                  let raw = state.loadRawImageCached(projectID: project.id, shotID: singleShotID) else {
-                return .failure("找不到指定截图：\(singleShotID.uuidString)")
+        let (dirURL, exported) = try AutomationOperations.exportProjectArtifacts(
+            project: project,
+            presets: state.presets,
+            fallbackPreset: state.activePreset,
+            outDirPath: outDirPath,
+            singleShotID: req.shotID,
+            singleCompositeID: req.compositeID,
+            includeComposites: req.includeComposites ?? true,
+            renderEngine: state.renderEngine,
+            compositeRenderEngine: state.compositeRenderEngine,
+            rawImageLoader: { [state] sid in
+                state.loadRawImageCached(projectID: project.id, shotID: sid)
             }
-            let shot = project.shots[idx]
-            let preset = state.presets.first(where: { $0.id == shot.presetID }) ?? state.activePreset
-            let spec = shot.effectiveExportSpec(using: preset)
-            let fileName = WorkspaceStore.formattedExportFilename(template: spec.filenameTemplate, index: idx, shot: shot, format: spec.format)
-            let dest = dirURL.appendingPathComponent(fileName)
-            let rendered = try state.renderEngine.render(rawImage: raw, shot: shot, preset: preset)
-            let data = try state.renderEngine.encode(rendered.image, format: spec.format, jpegQuality: spec.jpegQuality)
-            try data.write(to: dest, options: .atomic)
-            exported.append(ExportedArtifactDTO(
-                kind: "shot",
-                id: shot.id,
-                title: shot.title,
-                fileName: fileName,
-                absolutePath: dest.path,
-                width: rendered.image.width,
-                height: rendered.image.height
-            ))
-        } else if let singleCompID = req.compositeID {
-            guard let idx = project.composites.firstIndex(where: { $0.id == singleCompID }) else {
-                return .failure("找不到指定步骤拼图：\(singleCompID.uuidString)")
-            }
-            let comp = project.composites[idx]
-            let spec = comp.style.exportSpec
-            let fileName = WorkspaceStore.formattedCompositeExportFilename(template: spec.filenameTemplate, index: idx, composite: comp, format: spec.format)
-            let dest = dirURL.appendingPathComponent(fileName)
-            let rendered = try state.renderCompositeImage(comp)
-            let data = try state.renderEngine.encode(rendered, format: spec.format, jpegQuality: spec.jpegQuality)
-            try data.write(to: dest, options: .atomic)
-            exported.append(ExportedArtifactDTO(
-                kind: "composite",
-                id: comp.id,
-                title: comp.title,
-                fileName: fileName,
-                absolutePath: dest.path,
-                width: rendered.width,
-                height: rendered.height,
-                captions: comp.tiles.map(\.caption)
-            ))
-        } else {
-            for (idx, shot) in project.shots.enumerated() {
-                guard let raw = state.loadRawImageCached(projectID: project.id, shotID: shot.id) else { continue }
-                let preset = state.presets.first(where: { $0.id == shot.presetID }) ?? state.activePreset
-                let spec = shot.effectiveExportSpec(using: preset)
-                let fileName = WorkspaceStore.formattedExportFilename(template: spec.filenameTemplate, index: idx, shot: shot, format: spec.format)
-                let dest = dirURL.appendingPathComponent(fileName)
-                let rendered = try state.renderEngine.render(rawImage: raw, shot: shot, preset: preset)
-                let data = try state.renderEngine.encode(rendered.image, format: spec.format, jpegQuality: spec.jpegQuality)
-                try data.write(to: dest, options: .atomic)
-                exported.append(ExportedArtifactDTO(
-                    kind: "shot",
-                    id: shot.id,
-                    title: shot.title,
-                    fileName: fileName,
-                    absolutePath: dest.path,
-                    width: rendered.image.width,
-                    height: rendered.image.height
-                ))
-            }
-            if req.includeComposites ?? true {
-                for (idx, comp) in project.composites.enumerated() {
-                    let spec = comp.style.exportSpec
-                    let fileName = WorkspaceStore.formattedCompositeExportFilename(template: spec.filenameTemplate, index: idx, composite: comp, format: spec.format)
-                    let dest = dirURL.appendingPathComponent(fileName)
-                    let rendered = try state.renderCompositeImage(comp)
-                    let data = try state.renderEngine.encode(rendered, format: spec.format, jpegQuality: spec.jpegQuality)
-                    try data.write(to: dest, options: .atomic)
-                    exported.append(ExportedArtifactDTO(
-                        kind: "composite",
-                        id: comp.id,
-                        title: comp.title,
-                        fileName: fileName,
-                        absolutePath: dest.path,
-                        width: rendered.width,
-                        height: rendered.height,
-                        captions: comp.tiles.map(\.caption)
-                    ))
-                }
-            }
-        }
+        )
 
         var payload = AutomationPayload()
         payload.exported = exported
@@ -526,26 +322,11 @@ public final class LocalAutomationServer {
 
     private func resolveWindow(app: String?, windowID: CGWindowID?) async throws -> CapturableWindowInfo {
         await state.refreshWindows()
-
-        if let wid = windowID, let match = state.availableWindows.first(where: { $0.id == wid }) {
-            return match
-        }
-        if let appQuery = app?.trimmingCharacters(in: .whitespacesAndNewlines), !appQuery.isEmpty {
-            let matches = state.availableWindows.filter {
-                $0.appName.localizedCaseInsensitiveContains(appQuery)
-                    || $0.displayLabel.localizedCaseInsensitiveContains(appQuery)
-            }
-            if let exactApp = matches.first(where: { $0.appName.localizedCaseInsensitiveCompare(appQuery) == .orderedSame }) {
-                return exactApp
-            }
-            if let first = matches.first {
-                return first
-            }
-            throw CaptureServiceError.windowNotFound
-        }
-        if let current = state.selectedTargetWindow {
-            return current
-        }
-        throw CaptureServiceError.windowNotFound
+        return try AutomationOperations.resolveWindow(
+            app: app,
+            windowID: windowID,
+            fallbackWindowID: state.selectedWindowID,
+            in: state.availableWindows
+        )
     }
 }

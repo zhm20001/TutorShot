@@ -65,7 +65,7 @@ public struct LocalHTTPResponse: Sendable {
         LocalHTTPResponse(statusCode: 200, statusText: "OK", contentType: contentType, headers: extraHeaders, body: data)
     }
 
-    public func serialized() -> Data {
+    public func serialized(includeBody: Bool = true) -> Data {
         var head = "HTTP/1.1 \(statusCode) \(statusText)\r\n"
         head += "Content-Type: \(contentType)\r\n"
         head += "Content-Length: \(body.count)\r\n"
@@ -76,7 +76,9 @@ public struct LocalHTTPResponse: Sendable {
         }
         head += "\r\n"
         var out = Data(head.utf8)
-        out.append(body)
+        if includeBody {
+            out.append(body)
+        }
         return out
     }
 }
@@ -190,7 +192,8 @@ public final class WebEditorAPIHandler: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let method = req.method.uppercased()
+        let rawMethod = req.method.uppercased()
+        let method = (rawMethod == "HEAD") ? "GET" : rawMethod
         let path = req.path
 
         if method == "GET" && (path == "/" || path == "/index.html") {
@@ -199,7 +202,7 @@ public final class WebEditorAPIHandler: @unchecked Sendable {
 
         if method == "GET" && path == "/api/health" {
             struct Health: Encodable { let ok: Bool; let mode: String; let version: String }
-            return .json(Health(ok: true, mode: "web-editor", version: "1.2.0"))
+            return .json(Health(ok: true, mode: "web-editor", version: AutomationConfig.version))
         }
 
         if method == "GET" && path == "/api/state" {
@@ -567,61 +570,18 @@ public final class WebEditorAPIHandler: @unchecked Sendable {
                 return .error("找不到指定项目。", statusCode: 404, statusText: "Not Found")
             }
 
-            let dirURL = URL(fileURLWithPath: (outPath as NSString).expandingTildeInPath, isDirectory: true)
-            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
-
-            let shotsByID = Dictionary(uniqueKeysWithValues: project.shots.map { ($0.id, $0) })
-            let presetsByID = Dictionary(uniqueKeysWithValues: ws.presets.map { ($0.id, $0) })
-            var exported: [ExportedArtifactDTO] = []
-
-            for (idx, shot) in project.shots.enumerated() {
-                guard let raw = try? store.loadRawImage(projectID: project.id, shotID: shot.id) else { continue }
-                let preset = presetsByID[shot.presetID] ?? ws.activePreset
-                let spec = shot.effectiveExportSpec(using: preset)
-                let fileName = WorkspaceStore.formattedExportFilename(template: spec.filenameTemplate, index: idx, shot: shot, format: spec.format)
-                let dest = dirURL.appendingPathComponent(fileName)
-                let rendered = try renderEngine.render(rawImage: raw, shot: shot, preset: preset)
-                let data = try renderEngine.encode(rendered.image, format: spec.format, jpegQuality: spec.jpegQuality)
-                try data.write(to: dest, options: .atomic)
-                exported.append(ExportedArtifactDTO(
-                    kind: "shot",
-                    id: shot.id,
-                    title: shot.title,
-                    fileName: fileName,
-                    absolutePath: dest.path,
-                    width: rendered.image.width,
-                    height: rendered.image.height
-                ))
-            }
-
-            if req.includeComposites ?? true {
-                for (idx, comp) in project.composites.enumerated() {
-                    let spec = comp.style.exportSpec
-                    let fileName = WorkspaceStore.formattedCompositeExportFilename(template: spec.filenameTemplate, index: idx, composite: comp, format: spec.format)
-                    let dest = dirURL.appendingPathComponent(fileName)
-                    let rendered = try compositeRenderEngine.renderComposite(
-                        comp,
-                        shotsByID: shotsByID,
-                        presetsByID: presetsByID,
-                        fallbackPreset: ws.activePreset,
-                        rawImageProvider: { [store] sid in
-                            try? store.loadRawImage(projectID: project.id, shotID: sid)
-                        }
-                    )
-                    let data = try renderEngine.encode(rendered, format: spec.format, jpegQuality: spec.jpegQuality)
-                    try data.write(to: dest, options: .atomic)
-                    exported.append(ExportedArtifactDTO(
-                        kind: "composite",
-                        id: comp.id,
-                        title: comp.title,
-                        fileName: fileName,
-                        absolutePath: dest.path,
-                        width: rendered.width,
-                        height: rendered.height,
-                        captions: comp.tiles.map(\.caption)
-                    ))
+            let (dirURL, exported) = try AutomationOperations.exportProjectArtifacts(
+                project: project,
+                presets: ws.presets,
+                fallbackPreset: ws.activePreset,
+                outDirPath: outPath,
+                includeComposites: req.includeComposites ?? true,
+                renderEngine: renderEngine,
+                compositeRenderEngine: compositeRenderEngine,
+                rawImageLoader: { [store] sid in
+                    try? store.loadRawImage(projectID: project.id, shotID: sid)
                 }
-            }
+            )
 
             struct ExportResp: Encodable { let ok: Bool; let message: String; let exported: [ExportedArtifactDTO] }
             return .json(ExportResp(ok: true, message: "已导出 \(exported.count) 个文件到 \(dirURL.path)", exported: exported))
@@ -771,7 +731,8 @@ public final class LocalHTTPServer: @unchecked Sendable {
         defer { Darwin.close(clientFD) }
         guard let request = readHTTPRequest(fd: clientFD) else { return }
         let response = handler.handle(request)
-        writeAll(fd: clientFD, data: response.serialized())
+        let includeBody = request.method.uppercased() != "HEAD"
+        writeAll(fd: clientFD, data: response.serialized(includeBody: includeBody))
     }
 
     private static func readHTTPRequest(fd: Int32) -> LocalHTTPRequest? {

@@ -345,6 +345,8 @@ public struct AutomationResponse: Codable, Equatable, Sendable {
 }
 
 public enum AutomationConfig {
+    public static let version = "1.2.0"
+
     public static func defaultSocketPath() -> String {
         if let env = ProcessInfo.processInfo.environment["TUTORSHOT_SOCKET"], !env.isEmpty {
             return env

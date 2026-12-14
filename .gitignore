@@ -2,4 +2,7 @@
 .swiftpm/
 dist/
 *.xcuserdata/
+*.xcworkspace/
 .DS_Store
+*.swp
+*.swo
