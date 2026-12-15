@@ -30,9 +30,9 @@ echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
-cp "$CLI_PATH" "$MACOS_DIR/tutorshot"
-ln -sf "tutorshot" "$MACOS_DIR/tutorshot-cli"
-chmod +x "$MACOS_DIR/$APP_NAME" "$MACOS_DIR/tutorshot"
+# Keep the bundled CLI distinct from "$APP_NAME" (`TutorShot`) so case-insensitive APFS never overwrites the GUI binary.
+cp "$CLI_PATH" "$MACOS_DIR/tutorshot-cli"
+chmod +x "$MACOS_DIR/$APP_NAME" "$MACOS_DIR/tutorshot-cli"
 
 # Generate crisp app icon (.icns) programmatically via Swift + iconutil
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
