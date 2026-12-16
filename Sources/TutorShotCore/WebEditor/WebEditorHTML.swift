@@ -82,7 +82,14 @@ public enum WebEditorHTML {
   .stage-viewport { flex: 1; position: relative; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 20px; }
   #editorCanvas { background: #fff; box-shadow: 0 12px 36px rgba(0,0,0,.55); cursor: crosshair; display: block; }
   #previewImg { max-width: 100%; max-height: 100%; object-fit: contain; box-shadow: 0 12px 36px rgba(0,0,0,.55); display: none; background: #fff; }
-  .empty-state { color: var(--muted); text-align: center; padding: 40px; }
+  .empty-state { color: var(--muted); text-align: center; padding: 40px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .sidebar-import-btn { width: 100%; justify-content: center; background: rgba(59,130,246,.14); border-color: rgba(59,130,246,.45); color: #dbeafe; font-weight: 500; }
+  .sidebar-import-btn:hover { background: rgba(59,130,246,.26); border-color: var(--accent); color: #fff; }
+  .drop-overlay { position: fixed; inset: 0; background: rgba(15,23,42,.78); backdrop-filter: blur(4px); display: none; align-items: center; justify-content: center; z-index: 90; pointer-events: none; padding: 24px; }
+  .drop-overlay.show { display: flex; }
+  .drop-overlay-card { border: 2px dashed var(--accent); border-radius: 16px; background: rgba(24,27,34,.92); padding: 32px 44px; text-align: center; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 18px 48px rgba(0,0,0,.55); }
+  .drop-overlay-title { font-size: 16px; font-weight: 700; color: #fff; }
+  .drop-overlay-sub { font-size: 12px; color: var(--muted); }
   .ratio-badge { padding: 2px 7px; border-radius: 999px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
   .ratio-badge.ok { background: rgba(34,197,94,.16); color: #86efac; border: 1px solid rgba(34,197,94,.35); }
   .ratio-badge.warn { background: rgba(245,158,11,.16); color: #fcd34d; border: 1px solid rgba(245,158,11,.35); }
@@ -145,6 +152,8 @@ public enum WebEditorHTML {
           <select class="select" id="projectSelect"></select>
           <button class="btn sm" id="btnReload" title="从磁盘重新加载 project.json">↻</button>
         </div>
+        <button class="btn sm sidebar-import-btn" id="btnImportImages" title="导入一张或多张本地图片（也支持直接拖入窗口）">＋ 导入本地图片</button>
+        <input type="file" id="importFileInput" accept="image/*" multiple style="display:none" />
       </div>
       <div class="list-scroll" id="sidebarList"></div>
     </aside>
@@ -163,7 +172,12 @@ public enum WebEditorHTML {
       <div class="stage-viewport" id="stageViewport">
         <canvas id="editorCanvas"></canvas>
         <img id="previewImg" alt="RenderEngine 渲染预览" />
-        <div class="empty-state" id="emptyState" style="display:none">当前项目暂无截图，请先运行 <code>tutorshot capture</code> 抓拍。</div>
+        <div class="empty-state" id="emptyState" style="display:none">
+          <div style="font-size:15px;font-weight:600;color:var(--text)">当前项目暂无图片</div>
+          <div>可直接拖拽 PNG / JPG / HEIC / WebP 图片到窗口，或点击下方按钮导入</div>
+          <div><button class="btn primary" id="btnEmptyImport">＋ 导入本地图片</button></div>
+          <div style="font-size:11px;opacity:.75">也可在终端运行 <code>tutorshot capture</code> 抓拍应用窗口</div>
+        </div>
       </div>
     </main>
 
@@ -274,6 +288,12 @@ public enum WebEditorHTML {
     </aside>
   </div>
 </div>
+<div class="drop-overlay" id="dropOverlay">
+  <div class="drop-overlay-card">
+    <div class="drop-overlay-title">松开即可导入本地图片</div>
+    <div class="drop-overlay-sub">支持一次拖入多张 PNG / JPG / HEIC / WebP / TIFF 图片到当前项目</div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -299,7 +319,8 @@ const S = {
   rawImgShotID: null,
   undoStack: [],
   drag: null,
-  thumbBust: Date.now()
+  thumbBust: Date.now(),
+  isImporting: false
 };
 
 const $ = (id) => document.getElementById(id);
@@ -608,7 +629,7 @@ async function loadActiveItem() {
   if (S.mode === 'composite') {
     const comp = currentComposite();
     canvas.style.display = 'none';
-    $('emptyState').style.display = comp ? 'none' : 'block';
+    $('emptyState').style.display = comp ? 'none' : 'flex';
     previewImg.style.display = comp ? 'block' : 'none';
     syncInspector();
     if (comp) await refreshBackendPreview();
@@ -619,7 +640,7 @@ async function loadActiveItem() {
   if (!shot) {
     canvas.style.display = 'none';
     previewImg.style.display = 'none';
-    $('emptyState').style.display = 'block';
+    $('emptyState').style.display = 'flex';
     syncInspector();
     return;
   }
@@ -1474,6 +1495,128 @@ $('btnReload').addEventListener('click', async () => {
   S.thumbBust = Date.now();
   await fetchState(S.activeProjectID);
   toast('已从磁盘刷新');
+});
+
+// ---- Local Image Import (File Picker + Drag & Drop) ----
+async function importFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length || !S.project || S.isImporting) return;
+  if (S.dirty) await saveCurrentShot(false);
+
+  S.isImporting = true;
+  const importBtn = $('btnImportImages');
+  const emptyImportBtn = $('btnEmptyImport');
+  if (importBtn) importBtn.disabled = true;
+  if (emptyImportBtn) emptyImportBtn.disabled = true;
+
+  const imported = [];
+  const failed = [];
+  const statusEl = $('saveStatus');
+
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      statusEl.textContent = `正在导入 ${i + 1}/${files.length}...`;
+      statusEl.className = 'status-pill dirty';
+      try {
+        const res = await fetch(`/api/projects/${S.project.id}/shots/import?filename=${encodeURIComponent(file.name)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file
+        });
+        const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+        if (res.ok && data.ok && data.shot) {
+          imported.push(data.shot);
+        } else {
+          failed.push({ name: file.name, error: data.error || `HTTP ${res.status}` });
+        }
+      } catch (err) {
+        failed.push({ name: file.name, error: err && err.message ? err.message : '网络请求失败' });
+      }
+    }
+  } finally {
+    S.isImporting = false;
+    if (importBtn) importBtn.disabled = false;
+    if (emptyImportBtn) emptyImportBtn.disabled = false;
+  }
+
+  if (imported.length > 0) {
+    const last = imported[imported.length - 1];
+    S.mode = 'shot';
+    S.shotID = last.id;
+    S.selectedAnnID = null;
+    S.undoStack = [];
+    S.previewRenderMode = false;
+    $('btnRenderPreview').classList.remove('active');
+    S.thumbBust = Date.now();
+    await fetchState(S.project.id);
+    if (failed.length === 0) {
+      toast(imported.length === 1
+        ? `已导入「${last.title}」（${last.rawPixelWidth}×${last.rawPixelHeight}）`
+        : `已导入 ${imported.length} 张本地图片`);
+    } else {
+      toast(`已导入 ${imported.length} 张，跳过 ${failed.length} 个无效文件`);
+    }
+  } else if (failed.length > 0) {
+    setDirty(S.dirty);
+    toast(failed.length === 1
+      ? `导入失败：${failed[0].error}`
+      : `导入失败：${failed.length} 个文件均不是有效图片`);
+  } else {
+    setDirty(S.dirty);
+  }
+}
+
+function triggerImportPicker() {
+  if (S.isImporting) return;
+  const input = $('importFileInput');
+  input.value = '';
+  input.click();
+}
+$('btnImportImages').addEventListener('click', triggerImportPicker);
+$('btnEmptyImport').addEventListener('click', triggerImportPicker);
+$('importFileInput').addEventListener('change', (e) => {
+  if (e.target.files && e.target.files.length > 0) {
+    importFiles(e.target.files);
+  }
+  e.target.value = '';
+});
+
+let dragDepth = 0;
+function eventHasFiles(e) {
+  return !!(e.dataTransfer && e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('Files'));
+}
+window.addEventListener('dragenter', (e) => {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  dragDepth += 1;
+  $('dropOverlay').classList.add('show');
+});
+window.addEventListener('dragover', (e) => {
+  if (!eventHasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+});
+window.addEventListener('dragleave', (e) => {
+  if (dragDepth <= 0) return;
+  dragDepth -= 1;
+  if (dragDepth <= 0) {
+    dragDepth = 0;
+    $('dropOverlay').classList.remove('show');
+  }
+});
+window.addEventListener('dragend', () => {
+  dragDepth = 0;
+  $('dropOverlay').classList.remove('show');
+});
+window.addEventListener('drop', (e) => {
+  if (!eventHasFiles(e) && dragDepth <= 0) return;
+  e.preventDefault();
+  dragDepth = 0;
+  $('dropOverlay').classList.remove('show');
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+    importFiles(e.dataTransfer.files);
+  }
 });
 
 $('btnZoomIn').addEventListener('click', () => {

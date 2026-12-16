@@ -129,6 +129,15 @@ public struct StudioWorkbenchView: View {
                 .disabled(state.selectedTargetWindow == nil)
                 .help("延时倒计时抓取，方便悬停鼠标或展开下拉菜单 (⌥⌘D)")
 
+                Button {
+                    state.importImagesWithPanel()
+                } label: {
+                    Label("导入图片", systemImage: "photo.badge.plus")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("导入本地图片到当前教程，支持多选或直接拖入窗口 (⌘I)")
+
                 Spacer()
 
                 Button {
@@ -348,13 +357,20 @@ public struct StudioWorkbenchView: View {
                 .foregroundStyle(.secondary)
             Text("准备好制作统一风格的教程截图")
                 .font(.system(size: 17, weight: .semibold))
-            Text("1. 在顶部选择目标应用（如 Orca）并点击「调为 4:3」\n2. 点击「立即截取」或切到右侧「迷你抓拍小窗」随时抓拍\n3. 抓好后直接在这里裁切、画红框/红圈、调整带圆心光标并导出")
+            Text("1. 在顶部选择目标应用（如 Orca）并点击「调为 4:3」，然后点击「立即截取」\n2. 也可以直接点击「导入本地图片」或把本地 PNG / JPG / HEIC 拖进窗口\n3. 抓好或导入后直接在这里裁切、画红框/红圈、调整带圆心光标并导出")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .lineSpacing(4)
 
             HStack(spacing: 10) {
+                Button {
+                    state.importImagesWithPanel()
+                } label: {
+                    Label("导入本地图片", systemImage: "photo.badge.plus")
+                }
+                .buttonStyle(.borderedProminent)
+
                 Button {
                     state.switchWindowMode(to: .miniCapture)
                 } label: {

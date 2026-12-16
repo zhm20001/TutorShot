@@ -44,6 +44,15 @@ public struct ShotGallerySidebar: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button {
+                    state.importImagesWithPanel()
+                } label: {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.borderless)
+                .help("导入本地图片 (⌘I)")
+
+                Button {
                     state.newProjectNameDraft = ""
                     state.showingNewProjectSheet = true
                 } label: {
@@ -160,10 +169,18 @@ public struct ShotGallerySidebar: View {
                 Text("暂无截图")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
-                Text("选择目标窗口后按 ⌥⌘S 即可开始抓取")
+                Text("按 ⌥⌘S 抓取窗口，或拖入/导入本地图片")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
                     .multilineTextAlignment(.center)
+                Button {
+                    state.importImagesWithPanel()
+                } label: {
+                    Label("导入本地图片", systemImage: "photo.badge.plus")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
                 Spacer()
             }
             .padding(16)

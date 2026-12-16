@@ -224,6 +224,13 @@ public final class WebEditorAPIHandler: @unchecked Sendable {
             if parts.count == 4 && parts[3] == "export" && method == "POST" {
                 return handleBatchExport(projectID: projectID, body: req.body)
             }
+            if parts.count == 5 && parts[3] == "shots" && parts[4] == "import" && method == "POST" {
+                return handleImportShot(
+                    projectID: projectID,
+                    filename: req.query["filename"] ?? req.headers["x-filename"],
+                    body: req.body
+                )
+            }
             if parts.count >= 5 && parts[3] == "shots",
                let shotID = UUID(uuidString: parts[4]) {
                 if parts.count == 5 && (method == "POST" || method == "PUT") {
@@ -395,6 +402,35 @@ public final class WebEditorAPIHandler: @unchecked Sendable {
             return buildStateResponse(preferredProjectID: activeProj.id)
         } catch {
             return .error(error.localizedDescription)
+        }
+    }
+
+    private func handleImportShot(projectID: UUID, filename: String?, body: Data) -> LocalHTTPResponse {
+        do {
+            let ws = try loadWorkspace(preferredProjectID: projectID)
+            guard var project = ws.projects.first(where: { $0.id == projectID }) else {
+                return .error("找不到指定的教程项目。", statusCode: 404, statusText: "Not Found")
+            }
+
+            let (shot, _, _) = try ImageImporter.importImage(
+                data: body,
+                filename: filename,
+                into: &project,
+                presetID: ws.activePreset.id,
+                store: store
+            )
+
+            var state = ws.cliState
+            state.activeProjectID = project.id
+            state.selectedShotID = shot.id
+            try store.saveCLIState(state)
+
+            struct ImportedResp: Encodable { let ok: Bool; let shot: Shot; let updatedAt: Date }
+            return .json(ImportedResp(ok: true, shot: shot, updatedAt: project.updatedAt))
+        } catch let err as ImageImportError {
+            return .error(err.localizedDescription, statusCode: 400, statusText: "Bad Request")
+        } catch {
+            return .error(error.localizedDescription, statusCode: 500, statusText: "Internal Server Error")
         }
     }
 
@@ -727,23 +763,43 @@ public final class LocalHTTPServer: @unchecked Sendable {
         }
     }
 
-    private static func handleClientConnection(clientFD: Int32, handler: WebEditorAPIHandler) {
-        defer { Darwin.close(clientFD) }
-        guard let request = readHTTPRequest(fd: clientFD) else { return }
-        let response = handler.handle(request)
-        let includeBody = request.method.uppercased() != "HEAD"
-        writeAll(fd: clientFD, data: response.serialized(includeBody: includeBody))
+    public static let maxRequestBodyBytes: Int = 64 * 1024 * 1024
+    private static let maxHeaderBytes: Int = 64 * 1024
+
+    private enum HTTPReadOutcome {
+        case request(LocalHTTPRequest)
+        case payloadTooLarge
+        case malformed
     }
 
-    private static func readHTTPRequest(fd: Int32) -> LocalHTTPRequest? {
+    private static func handleClientConnection(clientFD: Int32, handler: WebEditorAPIHandler) {
+        defer { Darwin.close(clientFD) }
+        switch readHTTPRequest(fd: clientFD) {
+        case let .request(request):
+            let response = handler.handle(request)
+            let includeBody = request.method.uppercased() != "HEAD"
+            writeAll(fd: clientFD, data: response.serialized(includeBody: includeBody))
+        case .payloadTooLarge:
+            let resp = LocalHTTPResponse.error(
+                "上传文件过大（单张上限 64 MB）。",
+                statusCode: 413,
+                statusText: "Payload Too Large"
+            )
+            writeAll(fd: clientFD, data: resp.serialized(includeBody: true))
+        case .malformed:
+            return
+        }
+    }
+
+    private static func readHTTPRequest(fd: Int32) -> HTTPReadOutcome {
         var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 8192)
+        var chunk = [UInt8](repeating: 0, count: 65_536)
         let delimiter = Data("\r\n\r\n".utf8)
         var headerEndRange: Range<Data.Index>?
         var contentLength = 0
 
-        // Read until full HTTP headers + body (up to 16 MB)
-        while buffer.count < 16 * 1024 * 1024 {
+        // Read until full HTTP headers + body (up to maxRequestBodyBytes + header)
+        while true {
             let n = Darwin.read(fd, &chunk, chunk.count)
             if n < 0 {
                 if errno == EINTR { continue }
@@ -752,19 +808,26 @@ public final class LocalHTTPServer: @unchecked Sendable {
             if n == 0 { break }
             buffer.append(contentsOf: chunk[0..<n])
 
-            if headerEndRange == nil, let found = buffer.range(of: delimiter) {
-                headerEndRange = found
-                let headData = buffer[..<found.lowerBound]
-                if let headStr = String(data: headData, encoding: .utf8) {
-                    for line in headStr.components(separatedBy: "\r\n").dropFirst() {
-                        if let colon = line.firstIndex(of: ":") {
-                            let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                            let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-                            if k == "content-length", let len = Int(v) {
-                                contentLength = max(0, len)
+            if headerEndRange == nil {
+                if let found = buffer.range(of: delimiter) {
+                    headerEndRange = found
+                    let headData = buffer[..<found.lowerBound]
+                    if let headStr = String(data: headData, encoding: .utf8) {
+                        for line in headStr.components(separatedBy: "\r\n").dropFirst() {
+                            if let colon = line.firstIndex(of: ":") {
+                                let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                                let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                                if k == "content-length", let len = Int(v) {
+                                    contentLength = max(0, len)
+                                }
                             }
                         }
                     }
+                    if contentLength > maxRequestBodyBytes {
+                        return .payloadTooLarge
+                    }
+                } else if buffer.count > maxHeaderBytes {
+                    return .malformed
                 }
             }
 
@@ -773,18 +836,21 @@ public final class LocalHTTPServer: @unchecked Sendable {
                 if bodyBytesRead >= contentLength {
                     break
                 }
+                if bodyBytesRead > maxRequestBodyBytes {
+                    return .payloadTooLarge
+                }
             }
         }
 
         guard let range = headerEndRange,
               let headStr = String(data: buffer[..<range.lowerBound], encoding: .utf8) else {
-            return nil
+            return .malformed
         }
 
         let lines = headStr.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else { return nil }
+        guard let requestLine = lines.first else { return .malformed }
         let reqParts = requestLine.split(separator: " ")
-        guard reqParts.count >= 2 else { return nil }
+        guard reqParts.count >= 2 else { return .malformed }
         let method = String(reqParts[0])
         let rawTarget = String(reqParts[1])
 
@@ -807,7 +873,7 @@ public final class LocalHTTPServer: @unchecked Sendable {
         let bodyStart = range.upperBound
         let bodyEnd = min(buffer.count, bodyStart + contentLength)
         let body = bodyEnd > bodyStart ? Data(buffer[bodyStart..<bodyEnd]) : Data()
-        return LocalHTTPRequest(method: method, path: path, query: query, headers: headers, body: body)
+        return .request(LocalHTTPRequest(method: method, path: path, query: query, headers: headers, body: body))
     }
 
     private static func writeAll(fd: Int32, data: Data) {

@@ -325,6 +325,7 @@ struct CoreTestMain {
 
         RenderEngineTests.register(into: &runner)
         CompositeTests.register(into: &runner)
+        ImageImportTests.register(into: &runner)
         await AutomationTests.register(into: &runner)
 
         exit(runner.finish())

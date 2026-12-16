@@ -1,5 +1,6 @@
 import SwiftUI
 import TutorShotCore
+import UniformTypeIdentifiers
 
 public struct RootContentView: View {
     @Bindable public var state: AppState
@@ -17,9 +18,47 @@ public struct RootContentView: View {
                 MiniCaptureView(state: state)
             }
         }
+        .overlay {
+            if state.isImageDropTargeted {
+                dropImportOverlay
+            }
+        }
         .overlay(alignment: .bottom) {
             feedbackOverlay
         }
+        .onDrop(of: [UTType.fileURL], isTargeted: $state.isImageDropTargeted) { providers in
+            state.handleDroppedFileProviders(providers)
+        }
+    }
+
+    private var dropImportOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.45)
+            VStack(spacing: 10) {
+                Image(systemName: "photo.badge.plus")
+                    .font(.system(size: 36, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("松开即可导入本地图片")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text("支持一次拖入多张 PNG / JPG / HEIC / WebP / TIFF 到「\(state.activeProject?.name ?? "当前教程")」")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            .padding(.horizontal, 32)
+            .padding(.vertical, 24)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(NSColor.windowBackgroundColor).opacity(0.92))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [8, 5]))
+                    )
+                    .shadow(radius: 16)
+            )
+            .padding(24)
+        }
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder

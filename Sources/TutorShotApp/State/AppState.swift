@@ -154,6 +154,7 @@ public final class AppState {
     public var compositeExportWidthDraft: Int = 1600
     public var renamingCompositeID: UUID?
     public var renameCompositeDraft: String = ""
+    public var isImageDropTargeted: Bool = false
 
     // Cached rendered images (invalidated cleanly via version bump)
     public var renderedResult: RenderedResult?
@@ -557,6 +558,128 @@ public final class AppState {
             onShotCapturedToast?(shot, thumb)
         }
         return shot
+    }
+
+    // MARK: - Local Image Import (File Picker & Drag-and-Drop)
+
+    public func importImagesWithPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = ImageImporter.supportedContentTypes
+        panel.title = "导入本地图片到「\(activeProject?.name ?? "当前教程")」"
+        panel.prompt = "导入"
+
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            _ = importImages(from: panel.urls)
+        }
+    }
+
+    @discardableResult
+    public func importImages(from urls: [URL]) -> [Shot] {
+        guard let projIdx = activeProjectIndex else {
+            reportError("当前没有激活的教程项目。")
+            return []
+        }
+        guard !urls.isEmpty else { return [] }
+
+        var importedShots: [Shot] = []
+        var failures: [(name: String, message: String)] = []
+        let projectID = projects[projIdx].id
+        let presetID = activePreset.id
+
+        for url in urls {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let decoded = try ImageImporter.decode(fileURL: url)
+                let fallbackIndex = projects[projIdx].shots.count + 1
+                let shot = ImageImporter.makeShot(from: decoded, presetID: presetID, fallbackIndex: fallbackIndex)
+                _ = try store.saveRawImage(decoded.image, projectID: projectID, shotID: shot.id)
+                rawImageCache[shot.id] = decoded.image
+                projects[projIdx].shots.append(shot)
+                _ = updateThumbnail(for: shot, rawImage: decoded.image)
+                importedShots.append(shot)
+            } catch {
+                failures.append((url.lastPathComponent, error.localizedDescription))
+            }
+        }
+
+        if let lastShot = importedShots.last {
+            projects[projIdx].updatedAt = Date()
+            selectedCompositeID = nil
+            renderedCompositeImage = nil
+            selectedShotID = lastShot.id
+            selectedAnnotationID = nil
+            if activeTool == .crop {
+                activeTool = .select
+            }
+            if windowMode == .miniCapture {
+                switchWindowMode(to: .studio)
+            }
+            persistActiveProject()
+            rebuildSelectedPreview()
+
+            if failures.isEmpty {
+                if importedShots.count == 1 {
+                    reportStatus("已导入「\(lastShot.title)」（\(lastShot.rawPixelWidth)×\(lastShot.rawPixelHeight) px）")
+                } else {
+                    reportStatus("已导入 \(importedShots.count) 张本地图片")
+                }
+            } else {
+                reportStatus("已导入 \(importedShots.count) 张，跳过 \(failures.count) 个无效文件", duration: 4.5)
+            }
+        } else if !failures.isEmpty {
+            if failures.count == 1 {
+                reportError(failures[0].message)
+            } else {
+                reportError("导入失败：所选 \(failures.count) 个文件均不是有效图片。")
+            }
+        }
+
+        return importedShots
+    }
+
+    public func handleDroppedFileProviders(_ providers: [NSItemProvider]) -> Bool {
+        let fileTypeID = UTType.fileURL.identifier
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(fileTypeID) }
+        guard !fileProviders.isEmpty else { return false }
+
+        let collector = DroppedFileURLCollector(count: fileProviders.count) { [weak self] urls in
+            Task { @MainActor [weak self] in
+                guard let self, !urls.isEmpty else { return }
+                _ = self.importImages(from: urls)
+            }
+        }
+
+        for (index, provider) in fileProviders.enumerated() {
+            provider.loadItem(forTypeIdentifier: fileTypeID, options: nil) { item, _ in
+                let url = Self.extractFileURL(from: item)
+                collector.record(url: url, at: index)
+            }
+        }
+        return true
+    }
+
+    private nonisolated static func extractFileURL(from item: NSSecureCoding?) -> URL? {
+        if let url = item as? URL {
+            return url.isFileURL ? url : nil
+        }
+        if let nsURL = item as? NSURL, let url = nsURL as URL? {
+            return url.isFileURL ? url : nil
+        }
+        if let data = item as? Data,
+           let url = URL(dataRepresentation: data, relativeTo: nil) {
+            return url.isFileURL ? url : nil
+        }
+        if let str = item as? String,
+           let url = URL(string: str) {
+            return url.isFileURL ? url : nil
+        }
+        return nil
     }
 
     // MARK: - Non-Destructive Shot Editing & Undo
@@ -1461,5 +1584,35 @@ public final class AppState {
     public func clearMessages() {
         statusMessage = nil
         errorMessage = nil
+    }
+}
+
+private final class DroppedFileURLCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var slots: [URL?]
+    private var remaining: Int
+    private let onComplete: @Sendable ([URL]) -> Void
+
+    init(count: Int, onComplete: @escaping @Sendable ([URL]) -> Void) {
+        self.slots = Array(repeating: nil, count: count)
+        self.remaining = count
+        self.onComplete = onComplete
+    }
+
+    func record(url: URL?, at index: Int) {
+        var finishedURLs: [URL]?
+        lock.lock()
+        if index >= 0 && index < slots.count {
+            slots[index] = url
+        }
+        remaining -= 1
+        if remaining == 0 {
+            finishedURLs = slots.compactMap { $0 }
+        }
+        lock.unlock()
+
+        if let urls = finishedURLs {
+            onComplete(urls)
+        }
     }
 }

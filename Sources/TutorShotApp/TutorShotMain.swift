@@ -6,6 +6,7 @@ import TutorShotCore
 final class TutorShotApplicationDelegate: NSObject, NSApplicationDelegate {
     private var appState: AppState?
     private var coordinator: WindowCoordinator?
+    private var pendingOpenURLs: [URL] = []
 
     static func main() {
         let app = NSApplication.shared
@@ -23,6 +24,13 @@ final class TutorShotApplicationDelegate: NSObject, NSApplicationDelegate {
 
         buildMainMenu()
         coordinator.start()
+
+        if !pendingOpenURLs.isEmpty {
+            let urls = pendingOpenURLs
+            pendingOpenURLs.removeAll()
+            state.revealMainWindow(mode: .studio)
+            _ = state.importImages(from: urls)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -34,6 +42,16 @@ final class TutorShotApplicationDelegate: NSObject, NSApplicationDelegate {
             appState?.revealMainWindow()
         }
         return true
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if let state = appState {
+            state.revealMainWindow(mode: .studio)
+            _ = state.importImages(from: urls)
+        } else {
+            pendingOpenURLs.append(contentsOf: urls)
+        }
     }
 
     private var isEditingTextField: Bool {
@@ -86,6 +104,7 @@ final class TutorShotApplicationDelegate: NSObject, NSApplicationDelegate {
         resizeItem.keyEquivalentModifierMask = [.command, .option]
         captureMenu.addItem(resizeItem)
         captureMenu.addItem(.separator())
+        captureMenu.addItem(withTitle: "导入本地图片...", action: #selector(actionImportImages), keyEquivalent: "i")
         captureMenu.addItem(withTitle: "从磁盘刷新图集", action: #selector(actionReloadFromDisk), keyEquivalent: "r")
         captureMenu.addItem(.separator())
         captureMenu.addItem(withTitle: "导出当前截图...", action: #selector(actionExportSingle), keyEquivalent: "e")
@@ -147,6 +166,7 @@ final class TutorShotApplicationDelegate: NSObject, NSApplicationDelegate {
     @objc private func actionCaptureNow() { Task { await appState?.captureNow() } }
     @objc private func actionCaptureDelayed() { appState?.startDelayedCapture() }
     @objc private func actionResizeTarget() { Task { await appState?.resizeTargetWindow() } }
+    @objc private func actionImportImages() { appState?.importImagesWithPanel() }
     @objc private func actionReloadFromDisk() { appState?.reloadWorkspaceFromDiskIfNeeded(force: true) }
     @objc private func actionExportSingle() { appState?.exportSelectedShotWithPanel() }
     @objc private func actionExportBatch() { appState?.batchExportProjectWithPanel() }

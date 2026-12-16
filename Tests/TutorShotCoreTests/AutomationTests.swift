@@ -472,6 +472,52 @@ enum AutomationTests {
             let (headData, headResp) = try await URLSession.shared.data(for: headReq)
             try expect((headResp as? HTTPURLResponse)?.statusCode == 200, "HEAD /api/health should return 200")
             try expect(headData.isEmpty, "HEAD response body should be empty")
+
+            // 6. Real TCP loopback local image import (Chinese filename + binary PNG body)
+            let importCtx = CGContext(
+                data: nil, width: 640, height: 480,
+                bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            importCtx.setFillColor(ColorRGBA.tutorialOrange.cgColor)
+            importCtx.fill(CGRect(x: 0, y: 0, width: 640, height: 480))
+            let importPNG = try RenderEngine().encode(importCtx.makeImage()!, format: .png)
+
+            let encodedFilename = "本地导入-测试图.png".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
+            var importReq = URLRequest(url: URL(string: "\(server.baseURLString)/api/projects/\(project.id.uuidString)/shots/import?filename=\(encodedFilename)")!)
+            importReq.httpMethod = "POST"
+            importReq.setValue("image/png", forHTTPHeaderField: "Content-Type")
+            importReq.httpBody = importPNG
+
+            let (importData, importResp) = try await URLSession.shared.data(for: importReq)
+            try expect((importResp as? HTTPURLResponse)?.statusCode == 200, "POST shot import expected 200, got \((importResp as? HTTPURLResponse)?.statusCode ?? 0)")
+
+            struct ImportedShotResp: Decodable { let ok: Bool; let shot: Shot }
+            let importedDTO = try AutomationConfig.makeDecoder().decode(ImportedShotResp.self, from: importData)
+            try expect(importedDTO.ok, "import response ok should be true")
+            try expect(importedDTO.shot.title == "本地导入-测试图", "imported title mismatch: \(importedDTO.shot.title)")
+            try expect(importedDTO.shot.sourceAppName == ImageImporter.defaultSourceAppName, "imported sourceAppName mismatch")
+            try expect(importedDTO.shot.rawPixelWidth == 640 && importedDTO.shot.rawPixelHeight == 480, "imported dimensions mismatch")
+            try expect(importedDTO.shot.capturedCursor == nil, "imported shot should have nil cursor")
+
+            // Verify imported shot can be rendered immediately via RenderEngine API (640x480 + 1px border = 642x482)
+            let importedRenderResp = handler.handle(LocalHTTPRequest(
+                method: "GET",
+                path: "/api/projects/\(project.id.uuidString)/shots/\(importedDTO.shot.id.uuidString)/render"
+            ))
+            try expect(importedRenderResp.statusCode == 200, "render imported shot expected 200")
+            try expect(importedRenderResp.headers["X-Rendered-Width"] == "642", "expected 642px width, got \(importedRenderResp.headers["X-Rendered-Width"] ?? "nil")")
+            try expect(importedRenderResp.headers["X-Rendered-Height"] == "482", "expected 482px height, got \(importedRenderResp.headers["X-Rendered-Height"] ?? "nil")")
+
+            // Invalid payload returns 400
+            let badImportResp = handler.handle(LocalHTTPRequest(
+                method: "POST",
+                path: "/api/projects/\(project.id.uuidString)/shots/import",
+                query: ["filename": "broken.txt"],
+                body: Data("definitely not an image".utf8)
+            ))
+            try expect(badImportResp.statusCode == 400, "bad image import should return 400, got \(badImportResp.statusCode)")
         }
     }
 }
